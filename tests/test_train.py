@@ -105,6 +105,22 @@ def test_oom_halves_micro_batch_and_keeps_rows(tmp_path, monkeypatch):
     assert torch.equal(rows_before, rows_after)  # ayni adim ayni satirlar
 
 
+def test_parse_deadline_formats():
+    from datetime import datetime
+
+    import pytest
+
+    from tigoai.train import parse_deadline
+
+    for text, hm in (("08:00", (8, 0)), ("7.30", (7, 30)), ("6", (6, 0)), (" 23:59 ", (23, 59))):
+        d = parse_deadline(text)
+        assert (d.hour, d.minute) == hm and d > datetime.now()
+    for bad in ("sabah", "25:00", "8:75", "8-30"):
+        with pytest.raises(ValueError):
+            parse_deadline(bad)
+    assert parse_deadline("") is None
+
+
 def test_wsd_schedule():
     mults = [lr_multiplier(s, 100, 10, 0.2) for s in range(100)]
     assert mults[0] == 0.1 and mults[9] == 1.0

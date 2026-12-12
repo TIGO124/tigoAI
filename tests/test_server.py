@@ -11,7 +11,7 @@ from tigoai.tokenizer import train_tokenizer
 
 
 @pytest.fixture(scope="module")
-def client(tmp_path_factory):
+def engine(tmp_path_factory):
     root = tmp_path_factory.mktemp("srv")
     tok_path = root / "tokenizer.json"
     tok = train_tokenizer(["Merhaba dünya, nasılsın? İyiyim teşekkürler."] * 30, vocab_size=300,
@@ -20,8 +20,30 @@ def client(tmp_path_factory):
     model = GPT(ModelConfig(vocab_size=tok.vocab_size, seq_len=128, n_layer=1, n_head=2, d_model=32, d_ff=64))
     save_model_file(model, root / "models" / "deneme-sohbet.pt", {"kind": "sft", "params": model.n_params(), "tokens": 0})
     save_model_file(model, root / "models" / "deneme-ham.pt", {"kind": "pretrain", "params": model.n_params(), "tokens": 0})
-    engine = ChatEngine(model_dir=root / "models", tokenizer_path=tok_path, device="cpu")
+    return ChatEngine(model_dir=root / "models", tokenizer_path=tok_path, device="cpu")
+
+
+@pytest.fixture(scope="module")
+def client(engine):
     return TestClient(create_app(engine))
+
+
+def test_terminal_chat(engine, capsys):
+    from tigoai import chat_cli
+
+    inputs = iter(["Merhaba", "/model", "/model 2", "Selam", "/sicaklik 0,9", "/yeni", "/cik"])
+    chat_cli.main(["--max-token", "8"], engine=engine, read=lambda prompt: next(inputs))
+    out = capsys.readouterr().out
+    assert "model: deneme-sohbet" in out and out.count("TigoAI: ") == 2
+    assert "1. deneme-sohbet" in out and "<- secili" in out and "(model: deneme-ham, yeni sohbet)" in out
+    assert "(sicaklik 0.9)" in out and "(yeni sohbet)" in out
+
+
+def test_terminal_chat_without_models(tmp_path, capsys):
+    from tigoai import chat_cli
+
+    chat_cli.main([], engine=ChatEngine(model_dir=tmp_path, device="cpu"), read=lambda prompt: "/cik")
+    assert "Henuz egitilmis model yok" in capsys.readouterr().out
 
 
 def events(resp):

@@ -17,6 +17,7 @@ import torch
 
 from . import paths
 from .train import build_pretrain_trainer, parse_deadline, parse_tokens
+from .trainer import keep_awake
 
 JOBS = [
     {"ad": "ab-adamw", "tur": "pretrain", "preset": "mini", "optim": "adamw", "tokens": "30M"},
@@ -165,7 +166,11 @@ def main(argv: list[str] | None = None) -> None:
     args = ap.parse_args(argv)
     if args.komut == "durum":
         return status()
-    deadline = parse_deadline(args.bitis)
+    try:
+        deadline = parse_deadline(args.bitis)
+    except ValueError as e:  # gece yazim hatasi yuzunden bosa gitmesin
+        print(f"{e}; 08:00 kullaniliyor.", flush=True)
+        deadline = parse_deadline("08:00")
     state = load_state()
     print(f"TigoAI gece kuyrugu basladi {datetime.now():%H:%M}"
           + (f", bitis {deadline:%Y-%m-%d %H:%M}" if deadline else ""), flush=True)
@@ -175,10 +180,12 @@ def main(argv: list[str] | None = None) -> None:
         if deadline and datetime.now() >= deadline:
             break
         print(f"\n===== {job['ad']} =====", flush=True)
+        keep_awake(True)  # veri kurma/bekleme sirasinda da uyumasin (egitim bitince kendisi kapatir)
         try:
             result = run_job(job, state, deadline)
         except Exception:
             err = traceback.format_exc()
+            paths.LOG_DIR.mkdir(parents=True, exist_ok=True)
             with open(paths.LOG_DIR / "hata.log", "a", encoding="utf-8") as f:
                 f.write(f"\n[{datetime.now():%Y-%m-%d %H:%M}] {job['ad']}\n{err}")
             print(f"{err}\nHATA: {job['ad']} durdu, ayrinti logs/hata.log", flush=True)
@@ -189,6 +196,7 @@ def main(argv: list[str] | None = None) -> None:
         save_state(state)
     else:
         print("Tum isler bitti. TigoAI hazir: Sohbet.bat", flush=True)
+    keep_awake(False)
     status()
 
 

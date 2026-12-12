@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 import shutil
 from datetime import datetime, timedelta
 
@@ -26,10 +27,13 @@ def parse_tokens(text: str) -> int:
 
 
 def parse_deadline(text: str | None) -> datetime | None:
-    """'08:00' -> bir sonraki 08:00 (gecmisse yarin)."""
+    """'08:00', '8.30' ya da '7' -> bir sonraki o saat (gecmisse yarin)."""
     if not text:
         return None
-    hour, minute = (int(p) for p in text.split(":"))
+    m = re.fullmatch(r"\s*(\d{1,2})(?:[:.](\d{2}))?\s*", text)
+    if not m or int(m.group(1)) > 23 or int(m.group(2) or 0) > 59:
+        raise ValueError(f"Saat anlasilmadi: {text!r} (ornek 08:00)")
+    hour, minute = int(m.group(1)), int(m.group(2) or 0)
     now = datetime.now()
     deadline = now.replace(hour=hour, minute=minute, second=0, microsecond=0)
     if deadline <= now:
