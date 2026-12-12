@@ -1,0 +1,113 @@
+import json
+
+import torch
+
+from tigoai import paths
+from tigoai.model import ModelConfig
+from tigoai.optim import lr_multiplier
+from tigoai.trainer import RunConfig, Trainer
+
+CFG = ModelConfig(vocab_size=64, seq_len=16, n_layer=2, n_head=2, d_model=32, d_ff=64)
+OPTIM = {
+    "muon": {"matrix_lr": 0.02, "embed_lr": 0.01, "momentum": 0.95, "weight_decay": 0.0},
+    "adamw": {"lr": 0.01, "embed_lr": 0.01, "weight_decay": 0.0, "betas": [0.9, 0.95]},
+}
+
+
+class RandomData:
+    """Adim numarasindan belirlenen sahte veri (gercek veri saglayicisi gibi durumsuz)."""
+
+    def __init__(self, micro_batch=4, stop_file=None, stop_after_step=None):
+        self.mb, self.stop_file, self.stop_after = micro_batch, stop_file, stop_after_step
+
+    def batch(self, step, micro):
+        g = torch.Generator().manual_seed(step * 100 + micro)
+        t = torch.randint(0, CFG.vocab_size, (self.mb, CFG.seq_len + 1), generator=g)
+        if self.stop_file is not None and step == self.stop_after:
+            self.stop_file.touch()
+        return t[:, :-1], t[:, 1:], self.mb * CFG.seq_len
+
+
+class FixedData:
+    def __init__(self):
+        g = torch.Generator().manual_seed(0)
+        self.t = torch.randint(0, CFG.vocab_size, (4, CFG.seq_len + 1), generator=g)
+
+    def batch(self, step, micro):
+        return self.t[:, :-1], self.t[:, 1:], self.t[:, 1:].numel()
+
+
+def run_cfg(name, steps, optim="muon", accum=2):
+    return RunConfig(run=name, kind="pretrain", preset="test", optim=optim,
+                     target_tokens=steps * accum * 4 * CFG.seq_len, micro_batch=4,
+                     tokens_per_step=accum * 4 * CFG.seq_len, seq_len=CFG.seq_len,
+                     min_warmup_steps=2, log_every=1, eval_every=10_000, sample_every=10_000)
+
+
+def make_trainer(tmp_path, rc, data, optim="muon"):
+    return Trainer(rc, CFG, data, OPTIM[optim], device="cpu", ckpt_root=tmp_path / "ckpt",
+                   log_dir=tmp_path / "logs", echo=False)
+
+
+def test_overfits_single_batch(tmp_path, monkeypatch):
+    monkeypatch.setattr(paths, "MODEL_DIR", tmp_path / "models")
+    for optim in ("muon", "adamw"):
+        rc = run_cfg(f"ezber-{optim}", 120, optim, accum=1)
+        tr = make_trainer(tmp_path, rc, FixedData(), optim)
+        first, _ = tr.train_step()
+        for _ in range(119):
+            last, _ = tr.train_step()
+        assert last < 0.3 * first, (optim, first, last)
+
+
+def test_resume_is_exact(tmp_path, monkeypatch):
+    monkeypatch.setattr(paths, "MODEL_DIR", tmp_path / "models")
+    a = make_trainer(tmp_path / "a", run_cfg("r", 6), RandomData())
+    assert a.run() == "bitti"
+
+    stop = tmp_path / "b" / "logs" / "DUR"
+    b = make_trainer(tmp_path / "b", run_cfg("r", 6), RandomData(stop_file=stop, stop_after_step=2))
+    assert b.run() == "durdu" and b.step == 3
+    c = make_trainer(tmp_path / "b", run_cfg("r", 6), RandomData())
+    assert c.step == 3
+    assert c.run() == "bitti"
+
+    for k, v in a.model.state_dict().items():
+        assert torch.equal(v, c.model.state_dict()[k]), k
+    log_a = [json.loads(l) for l in open(tmp_path / "a" / "logs" / "r.jsonl", encoding="utf-8")]
+    log_b = [json.loads(l) for l in open(tmp_path / "b" / "logs" / "r.jsonl", encoding="utf-8")]
+    losses = lambda log: [r["loss"] for r in log if "loss" in r]
+    assert losses(log_a) == losses(log_b)
+    assert (tmp_path / "models" / "r.pt").exists()
+
+
+def test_oom_halves_micro_batch_and_keeps_rows(tmp_path, monkeypatch):
+    import numpy as np
+
+    from tigoai.dataset import PretrainData
+
+    (np.arange(0, 16 * 64 + 1) % CFG.vocab_size).astype(np.uint16).tofile(tmp_path / "d.bin")
+    data = PretrainData([(tmp_path / "d.bin", 1)], CFG.seq_len, micro_batch=4, grad_accum=2)
+    rows_before = torch.cat([data.batch(1, m)[0] for m in range(2)])
+    tr = make_trainer(tmp_path, run_cfg("oom", 4), data)
+    real, calls = tr._train_step, []
+
+    def flaky():
+        calls.append(tr.rc.micro_batch)
+        if len(calls) == 1:
+            raise torch.cuda.OutOfMemoryError("test")
+        return real()
+
+    monkeypatch.setattr(tr, "_train_step", flaky)
+    tr.train_step()
+    assert calls == [4, 2] and tr.rc.grad_accum == 4 and tr.rc.step_tokens == 2 * 4 * CFG.seq_len
+    rows_after = torch.cat([data.batch(1, m)[0] for m in range(4)])
+    assert torch.equal(rows_before, rows_after)  # ayni adim ayni satirlar
+
+
+def test_wsd_schedule():
+    mults = [lr_multiplier(s, 100, 10, 0.2) for s in range(100)]
+    assert mults[0] == 0.1 and mults[9] == 1.0
+    assert all(m == 1.0 for m in mults[10:80])
+    assert mults[79] == 1.0 and mults[99] < 0.1
+    assert all(x >= y for x, y in zip(mults[80:], mults[81:]))

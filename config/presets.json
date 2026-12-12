@@ -1,0 +1,21 @@
+{
+  "models": {
+    "duman": {
+      "model": {"n_layer": 2, "n_head": 2, "d_model": 128, "d_ff": 384, "seq_len": 256},
+      "train": {"micro_batch": 8, "tokens_per_step": 8192}
+    },
+    "mini": {
+      "model": {"n_layer": 8, "n_head": 6, "d_model": 384, "d_ff": 1024, "seq_len": 1024},
+      "train": {"micro_batch": 16, "tokens_per_step": 131072}
+    },
+    "orta": {
+      "model": {"n_layer": 12, "n_head": 12, "d_model": 768, "d_ff": 2048, "seq_len": 1024},
+      "train": {"micro_batch": 8, "tokens_per_step": 262144}
+    }
+  },
+  "optim": {
+    "muon": {"matrix_lr": 0.02, "embed_lr": 0.003, "momentum": 0.95, "weight_decay": 0.0},
+    "adamw": {"lr": 0.0015, "embed_lr": 0.0015, "weight_decay": 0.1, "betas": [0.9, 0.95]}
+  },
+  "schedule": {"warmup_frac": 0.02, "min_warmup_steps": 50, "decay_frac": 0.2, "final_lr_frac": 0.0}
+}
