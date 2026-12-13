@@ -355,7 +355,8 @@ class Trainer:
     def _write_summary(self, reason: str, start_step: int, start_tokens: int, seconds: float) -> None:
         rc = self.rc
         done = self.tokens - start_tokens
-        tps = done / max(1.0, seconds)
+        # Kalan sure tum kosunun ortalama egitim hiziyla: tek oturumun hizi (derleme, acik oyun) yaniltir.
+        tps = self.tokens / self.train_seconds if self.train_seconds > 0 else done / max(1.0, seconds)
         left_s = (rc.total_steps - self.step) * rc.step_tokens / max(tps, 1)
         ev = ", ".join(f"{k}={v:.4f}" for k, v in self.last_eval.items()) or "-"
         line = (

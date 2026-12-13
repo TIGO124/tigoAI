@@ -136,6 +136,17 @@ def test_resume_logs_target_and_data_growth(tmp_path, monkeypatch):
     assert json.loads((tmp_path / "ckpt" / "g" / "run.json").read_text(encoding="utf-8"))["data_windows"] == [64, 5]
 
 
+def test_summary_eta_uses_run_average_speed(tmp_path):
+    tr = make_trainer(tmp_path, run_cfg("eta", 100), RandomData())
+    st = tr.rc.step_tokens
+    tr.step, tr.tokens, tr.train_seconds = 50, 50 * st, 50 * 7.5  # tum kosu: 7.5 sn/adim
+    tr._write_summary("durdu", 40, 40 * st, seconds=750.0)  # bu oturum yavas (oyun acik): 75 sn/adim
+    tr.train_seconds = 0.0  # egitim suresi yoksa oturum hizina duser
+    tr._write_summary("durdu", 40, 40 * st, seconds=750.0)
+    lines = (tmp_path / "logs" / "gece_ozeti.txt").read_text(encoding="utf-8").splitlines()
+    assert [line.rsplit("kalan ~", 1)[1] for line in lines] == ["0sa 06dk GPU", "1sa 02dk GPU"]
+
+
 def test_job_grows_data_only_after_prep_finished(monkeypatch):
     from tigoai import data_prep, jobs
 
