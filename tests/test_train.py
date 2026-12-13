@@ -160,6 +160,23 @@ def test_job_grows_data_only_after_prep_finished(monkeypatch):
     assert grows == [False, False, True, False]
 
 
+def test_resumed_job_waits_for_running_prep(tmp_path, monkeypatch):
+    from datetime import datetime, timedelta
+
+    from tigoai import data_prep, jobs
+
+    monkeypatch.setattr(paths, "CKPT_DIR", tmp_path)
+    (tmp_path / "orta").mkdir()
+    (tmp_path / "orta" / "latest.pt").touch()
+    locks, sleeps = [123, 123, None], []
+    monkeypatch.setattr(data_prep, "lock_pid", lambda: locks.pop(0))
+    monkeypatch.setattr(data_prep, "fineweb_tokens", lambda: 0)
+    monkeypatch.setattr(jobs.time, "sleep", sleeps.append)
+    assert jobs.wait_for_data({"ad": "orta"}, None) is True and sleeps == [120, 120]
+    monkeypatch.setattr(data_prep, "lock_pid", lambda: 123)  # bitis saati gectiyse durur
+    assert jobs.wait_for_data({"ad": "orta"}, datetime.now() - timedelta(minutes=1)) is False
+
+
 def test_parse_deadline_formats():
     from datetime import datetime
 

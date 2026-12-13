@@ -80,13 +80,34 @@ def refresh_sft_data(run: str) -> None:
         build()
 
 
+RESUME_WAIT_MAX = 3 * 3600  # devam eden kosu, suren veri hazirlamayi en fazla bu kadar bekler
+
+
+def wait_running_prep(deadline) -> bool:
+    """Devam eden kosu: veri hazirlama su an calisiyorsa bitmesini bekler; yeni veri bu baslangicta
+    eklenir (gec eklenirse gorulen veri tekrar eder, gorulmeyen atlanir). Calismiyorsa beklemez."""
+    from .data_prep import fineweb_tokens, lock_pid
+
+    start = time.time()
+    while lock_pid() is not None:
+        if deadline and datetime.now() >= deadline:
+            return False
+        if time.time() - start > RESUME_WAIT_MAX:
+            print("Veri hazirlama uzun surdu; eldeki veriyle devam (yeni veri sonraki baslangicta).", flush=True)
+            break
+        print(f"Veri hazirlama bitmek uzere ({fineweb_tokens() / 1e9:.2f}B token); yeni veri icin bekleniyor...",
+              flush=True)
+        time.sleep(120)
+    return True
+
+
 def wait_for_data(job: dict, deadline) -> bool:
     """Uzun on egitim ilk basladiginda veri penceresi donar; once butun veri hazir olmali.
     Veri hazirlama calisiyorsa bekler, calismiyorsa kaldigi yerden kendisi bitirir."""
     from .data_prep import DEFAULT_TOKENS, fineweb_tokens, is_complete, lock_pid, tokenize_with_restarts
 
     if (paths.CKPT_DIR / job["ad"] / "latest.pt").exists():
-        return True
+        return wait_running_prep(deadline)
     target, ran = parse_tokens(DEFAULT_TOKENS), False
     while not is_complete(target):
         if deadline and datetime.now() >= deadline:
