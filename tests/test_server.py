@@ -28,22 +28,25 @@ def client(engine):
     return TestClient(create_app(engine))
 
 
-def test_terminal_chat(engine, capsys):
+def test_terminal_chat(engine, capsys, monkeypatch):
     from tigoai import chat_cli
 
-    inputs = iter(["Merhaba", "/model", "/model 2", "Selam", "/sicaklik 0,9", "/yeni", "/cik"])
+    asked, real = [], engine.stream
+    monkeypatch.setattr(engine, "stream", lambda msgs, name, **kw: (asked.append(name), real(msgs, name, **kw))[1])
+    inputs = iter(["Merhaba", "/model", "/model 2", "Selam", "/sıcaklık 0,9", "/bilmem", "/yeni", "/ÇIK"])
     chat_cli.main(["--max-token", "8"], engine=engine, read=lambda prompt: next(inputs))
     out = capsys.readouterr().out
-    assert "model: deneme-sohbet" in out and out.count("TigoAI: ") == 2
-    assert "1. deneme-sohbet" in out and "<- secili" in out and "(model: deneme-ham, yeni sohbet)" in out
-    assert "(sicaklik 0.9)" in out and "(yeni sohbet)" in out
+    assert "\x1b[" not in out  # terminal degilken renk kodu yok
+    assert out.startswith("TigoAI  deneme-sohbet") and asked == ["deneme-sohbet", "deneme-ham"]
+    assert "1  deneme-sohbet" in out and "seçili" in out and "Model: deneme-ham. Yeni sohbet başladı." in out
+    assert "Sıcaklık: 0,9" in out and "Bilinmeyen komut" in out and "Yeni sohbet." in out
 
 
 def test_terminal_chat_without_models(tmp_path, capsys):
     from tigoai import chat_cli
 
     chat_cli.main([], engine=ChatEngine(model_dir=tmp_path, device="cpu"), read=lambda prompt: "/cik")
-    assert "Henuz egitilmis model yok" in capsys.readouterr().out
+    assert "Henüz eğitilmiş model yok" in capsys.readouterr().out
 
 
 def events(resp):

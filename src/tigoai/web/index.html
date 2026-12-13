@@ -3,238 +3,283 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>TigoAI</title>
+<title>TigoAI sohbet</title>
+<meta name="description" content="TigoAI ile yerel sohbet: sıfırdan eğitilmiş küçük Türkçe model.">
 <style>
+/* Hallmark · shape: app screen · genre: atmospheric · theme: Ribbon (deal 1/3, seed extremely-minimal-local-chat-9fe4·6c95a89e·2026-12-13·r0) · redesign: full
+ * nav: one-line bar on the reading column, wordmark, model, three text actions · signature: the thread itself, a quiet page of text over one field, each reply signed with its model and time · states: loading, server error, no model, raw model, empty, streaming, stopped, reply error, full · ribbon: dawn, dark re-derived on the same hues
+ * axes: light/grotesk-sans/chromatic-teal · posture: committed · contrast: pass · modes: light+dark (OS) · faces: system stack, offline (no web fonts) · v2.0.0 */
+/* Hallmark · pre-emit critique: P4 H5 E4 S3 R5 V4 · weakest: S, any chat looks like this; made it this one by signing every reply with the model and its seconds, and by saying plainly the model is small and makes things up */
+:root {
+  color-scheme: light;
+  --space-3xs: 2px; --space-2xs: 4px; --space-xs: 8px; --space-sm: 12px; --space-md: 16px; --space-lg: 24px; --space-xl: 40px; --space-2xl: 64px;
+  --text-xs: 0.75rem; --text-sm: 0.875rem; --text-md: 1rem; --text-read: 1.0625rem; --text-lg: 1.2rem; --text-display: 1.728rem;
+  --ease-out: cubic-bezier(0.16, 1, 0.3, 1); --dur-micro: 120ms; --dur-short: 220ms;
+  --z-dropdown: 100;
+  --col: 46rem;
+  --color-paper: oklch(98.2% 0.008 82); --color-paper-2: oklch(95.8% 0.011 82); --color-paper-3: oklch(92.3% 0.014 82);
+  --color-ink: oklch(18% 0.006 80); --color-ink-2: oklch(30% 0.008 80); --color-muted: oklch(47% 0.012 80);
+  --color-rule: oklch(89.5% 0.011 82); --color-rule-2: oklch(93.5% 0.009 82);
+  --color-accent: oklch(44% 0.075 190); --color-accent-ink: oklch(98% 0.006 85); --color-focus: oklch(52% 0.09 190);
+  --color-error: oklch(52% 0.19 27);
+  --edge-light: inset 0 1px 0 oklch(100% 0 0 / 0.5);
+  --shadow-panel: 0 1px 0 oklch(20% 0.01 80 / 0.2), 0 24px 48px -16px oklch(20% 0.02 80 / 0.35);
+  --font-display: "Segoe UI Variable Display", "Segoe UI", ui-sans-serif, system-ui, sans-serif;
+  --font-body: "Segoe UI Variable Text", "Segoe UI", ui-sans-serif, system-ui, sans-serif;
+  --radius-card: 20px; --radius-pill: 999px; --rule-hair: 1px;
+  --tracking-display: -0.035em;
+}
+@media (prefers-color-scheme: dark) {
   :root {
-    --bg: #f7f6f3; --panel: #ffffff; --side: #efede8; --text: #1d1d1b; --muted: #6b6a66;
-    --line: #e2dfd8; --accent: #0f766e; --accent-ink: #ffffff; --bubble: #e3f0ee; --danger: #b42318;
-    --radius: 14px; --font: "Segoe UI", system-ui, -apple-system, sans-serif;
+    color-scheme: dark;
+    --color-paper: oklch(15% 0.01 82); --color-paper-2: oklch(18% 0.011 82); --color-paper-3: oklch(21% 0.012 82);
+    --color-ink: oklch(94% 0.008 82); --color-ink-2: oklch(86% 0.01 80); --color-muted: oklch(70% 0.012 80);
+    --color-rule: oklch(31% 0.012 82); --color-rule-2: oklch(25% 0.011 82);
+    --color-accent: oklch(52% 0.055 190); --color-accent-ink: oklch(98% 0.006 85); --color-focus: oklch(64% 0.07 190);
+    --color-error: oklch(72% 0.14 27);
+    --edge-light: inset 0 1px 0 oklch(100% 0 0 / 0.06);
+    --shadow-panel: inset 0 0 0 1px var(--color-rule);
   }
-  @media (prefers-color-scheme: dark) {
-    :root { --bg: #161615; --panel: #1f1f1d; --side: #1b1b19; --text: #ecebe7; --muted: #9a988f;
-            --line: #2e2d2a; --accent: #2bb3a3; --accent-ink: #0b1f1c; --bubble: #1e3532; --danger: #f97066; }
-  }
-  * { box-sizing: border-box; }
-  html, body { height: 100%; margin: 0; }
-  body { font-family: var(--font); background: var(--bg); color: var(--text); font-size: 15px;
-         display: grid; grid-template-columns: 264px 1fr; }
-  button, select, textarea, input { font: inherit; color: inherit; }
-  button { cursor: pointer; }
+  body { font-weight: 350; }
+}
+*, *::before, *::after { box-sizing: border-box; }
+html, body { overflow-x: clip; }
+html { height: 100%; scrollbar-color: var(--color-muted) var(--color-paper); }
+body { margin: 0; height: 100dvh; display: grid; grid-template-rows: auto minmax(0, 1fr) auto; grid-template-columns: minmax(0, 1fr);
+       background: var(--color-paper); color: var(--color-ink); font-family: var(--font-body); font-size: var(--text-md);
+       line-height: 1.55; -webkit-font-smoothing: antialiased; caret-color: var(--color-accent); }
+::selection { background: color-mix(in oklab, var(--color-accent) 22%, transparent); color: var(--color-ink); }
+:focus-visible { outline: 2px solid var(--color-focus); outline-offset: 2px; }
+h1, h2 { margin: 0; font-family: var(--font-display); font-synthesis: none; overflow-wrap: break-word; min-width: 0; text-wrap: balance; }
+p { margin: 0; }
+[hidden] { display: none !important; }
+button, select, textarea, input { font: inherit; color: inherit; }
+.visually-hidden { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 
-  aside { background: var(--side); border-right: 1px solid var(--line); display: flex; flex-direction: column;
-          min-height: 0; padding: 16px 12px; gap: 12px; }
-  .brand { display: flex; align-items: center; gap: 10px; padding: 4px 6px; font-weight: 700; font-size: 18px; }
-  .mark { width: 30px; height: 30px; border-radius: 9px; background: var(--accent); color: var(--accent-ink);
-          display: grid; place-items: center; font-size: 16px; font-weight: 800; }
-  .new { border: 1px solid var(--line); background: var(--panel); border-radius: 10px; padding: 9px 12px;
-         text-align: left; font-weight: 600; }
-  .new:hover { border-color: var(--accent); }
-  #list { flex: 1; overflow-y: auto; display: flex; flex-direction: column; gap: 2px; min-height: 0; }
-  .item { display: flex; align-items: center; border-radius: 8px; padding: 7px 8px; gap: 6px; cursor: pointer;
-          color: var(--muted); }
-  .item:hover, .item.on { background: var(--panel); color: var(--text); }
-  .item span { flex: 1; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-  .item button { border: 0; background: none; color: var(--muted); opacity: 0; padding: 0 4px; font-size: 16px; }
-  .item:hover button { opacity: 1; }
-  .foot { border-top: 1px solid var(--line); padding-top: 12px; display: flex; flex-direction: column; gap: 6px; }
-  .foot label { font-size: 12px; color: var(--muted); }
-  select { width: 100%; padding: 8px; border-radius: 8px; border: 1px solid var(--line); background: var(--panel); }
-  .badge { font-size: 12px; color: var(--muted); }
+/* bar: the reading column's own head, nothing wider */
+.bar { position: relative; width: 100%; max-width: var(--col); margin-inline: auto; display: flex; align-items: center;
+       gap: var(--space-xs); padding: var(--space-sm) var(--space-md); }
+.mark { font-size: var(--text-md); font-weight: 500; letter-spacing: 0; margin-right: var(--space-2xs); }
+.actions { margin-left: auto; display: flex; gap: var(--space-3xs); }
+.link { min-height: 32px; padding: 0 var(--space-sm); border: 0; border-radius: var(--radius-pill); background: transparent;
+        color: var(--color-muted); cursor: pointer; white-space: nowrap;
+        transition: background-color var(--dur-micro) var(--ease-out), color var(--dur-micro) var(--ease-out); }
+.link:hover, .link[aria-expanded="true"] { color: var(--color-ink); background: var(--color-paper-2); }
+.link:active { background: var(--color-paper-3); }
+.link:disabled { opacity: 0.55; cursor: not-allowed; background: transparent; }
+.model { flex: 0 1 auto; min-height: 32px; min-width: 0; max-width: 15rem; padding: 0 var(--space-sm); border: var(--rule-hair) solid var(--color-rule);
+         border-radius: var(--radius-pill); background: var(--color-paper); color: var(--color-ink-2); font-size: var(--text-sm);
+         cursor: pointer; text-overflow: ellipsis; transition: border-color var(--dur-micro) var(--ease-out); }
+.model:hover { border-color: var(--color-muted); }
+.model:disabled { opacity: 0.55; cursor: not-allowed; }
 
-  main { display: flex; flex-direction: column; min-height: 0; min-width: 0; }
-  header { display: flex; align-items: center; gap: 10px; padding: 12px 20px; border-bottom: 1px solid var(--line); }
-  header h1 { flex: 1; font-size: 15px; font-weight: 600; margin: 0; white-space: nowrap; overflow: hidden;
-              text-overflow: ellipsis; }
-  .icon { border: 1px solid var(--line); background: var(--panel); border-radius: 8px; padding: 6px 10px; }
-  #menu { display: none; }
-  #scroll { flex: 1; overflow-y: auto; }
-  #msgs { max-width: 780px; margin: 0 auto; padding: 24px 20px 12px; display: flex; flex-direction: column; gap: 18px; }
-  .msg { line-height: 1.6; white-space: pre-wrap; overflow-wrap: anywhere; }
-  .msg.user { align-self: flex-end; background: var(--bubble); padding: 10px 14px; border-radius: var(--radius);
-              border-bottom-right-radius: 4px; max-width: 85%; }
-  .msg.assistant { display: grid; grid-template-columns: 30px 1fr; gap: 12px; }
-  .msg.assistant .mark { width: 26px; height: 26px; font-size: 13px; border-radius: 8px; }
-  .meta { font-size: 12px; color: var(--muted); margin-top: 4px; }
-  .err { color: var(--danger); }
-  .caret::after { content: "▍"; animation: blink 1s steps(2) infinite; color: var(--accent); }
-  @keyframes blink { 50% { opacity: 0; } }
+/* panels drop from the bar; one open at a time */
+.panel { position: absolute; z-index: var(--z-dropdown); top: calc(100% - var(--space-2xs)); right: var(--space-md);
+         width: min(21rem, calc(100% - 2 * var(--space-md))); padding: var(--space-sm); border-radius: var(--radius-card);
+         background: linear-gradient(var(--color-paper), var(--color-paper-2)); box-shadow: var(--edge-light), var(--shadow-panel); }
+.hist-list { list-style: none; margin: 0; padding: 0; max-height: 50vh; overflow-y: auto; }
+.hist-list li { display: flex; align-items: center; gap: var(--space-2xs); }
+.hist-open { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; text-align: left; }
+.hist-open[aria-current="true"] { color: var(--color-ink); }
+.hist-del { flex: none; font-size: var(--text-sm); }
+.hist-del[data-arm] { color: var(--color-error); }
+.field { padding: var(--space-2xs) var(--space-xs); }
+.field + .field { margin-top: var(--space-sm); }
+.field-head { display: flex; justify-content: space-between; font-size: var(--text-sm); color: var(--color-muted); }
+.field output { color: var(--color-ink); font-variant-numeric: tabular-nums; }
+.field input { width: 100%; margin: var(--space-2xs) 0 0; accent-color: var(--color-accent); cursor: pointer; }
+.panel .note { padding: var(--space-sm) var(--space-xs) var(--space-2xs); }
 
-  .empty { text-align: center; padding: 12vh 20px 0; }
-  .empty h2 { font-size: 30px; margin: 14px 0 6px; }
-  .empty p { color: var(--muted); margin: 0 0 22px; }
-  .chips { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; max-width: 620px; margin: 0 auto; }
-  .chip { border: 1px solid var(--line); background: var(--panel); border-radius: 999px; padding: 8px 14px; }
-  .chip:hover { border-color: var(--accent); }
-  .notice { max-width: 560px; margin: 0 auto; background: var(--panel); border: 1px solid var(--line);
-            border-radius: var(--radius); padding: 16px 18px; text-align: left; line-height: 1.6; }
+/* the thread */
+.scroll { overflow-y: auto; min-height: 0; }
+.thread { max-width: var(--col); margin-inline: auto; padding: var(--space-lg) var(--space-md) var(--space-xl);
+          display: flex; flex-direction: column; gap: var(--space-lg); }
+.msg { white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.65; }
+.msg.user { align-self: flex-end; max-width: 80%; padding: var(--space-xs) var(--space-md); border-radius: var(--radius-card);
+            background: var(--color-paper-2); }
+.msg.bot { font-size: var(--text-read); color: var(--color-ink-2); }
+.meta { margin-top: var(--space-2xs); font-size: var(--text-sm); color: var(--color-muted); white-space: normal; }
+.meta.err { color: var(--color-error); }
+.typing::after { content: "▍"; margin-left: var(--space-3xs); color: var(--color-accent); animation: blink 1s steps(2) infinite; }
+@keyframes blink { 50% { opacity: 0; } }
+.empty { padding-top: 16vh; }
+.empty h2 { font-size: var(--text-display); font-weight: 400; letter-spacing: var(--tracking-display); line-height: 1.1; }
+.empty p { margin-top: var(--space-xs); max-width: 52ch; color: var(--color-muted); }
+.note { font-size: var(--text-sm); color: var(--color-muted); }
 
-  .composer { max-width: 780px; width: 100%; margin: 0 auto; padding: 8px 20px 18px; }
-  .box { display: flex; align-items: flex-end; gap: 8px; background: var(--panel); border: 1px solid var(--line);
-         border-radius: var(--radius); padding: 8px 8px 8px 14px; }
-  .box:focus-within { border-color: var(--accent); }
-  textarea { flex: 1; border: 0; outline: 0; resize: none; background: transparent; max-height: 200px;
-             line-height: 1.5; padding: 6px 0; }
-  .send { border: 0; border-radius: 10px; background: var(--accent); color: var(--accent-ink); padding: 8px 14px;
-          font-weight: 600; }
-  .send:disabled { opacity: .4; cursor: default; }
-  .hint { font-size: 12px; color: var(--muted); text-align: center; margin-top: 8px; }
+/* one field, one action beside it */
+.composer { width: 100%; max-width: var(--col); margin-inline: auto; display: flex; align-items: flex-end; gap: var(--space-xs);
+            padding: var(--space-xs) var(--space-md) var(--space-md); }
+.composer textarea { flex: 1; min-width: 0; min-height: 40px; max-height: 200px; resize: none; padding: var(--space-xs) var(--space-md);
+                     border: var(--rule-hair) solid var(--color-rule); border-radius: var(--radius-card); background: var(--color-paper);
+                     line-height: 1.45; transition: border-color var(--dur-micro) var(--ease-out); }
+.composer textarea:hover { border-color: var(--color-muted); }
+.composer textarea:focus-visible { outline: 2px solid var(--color-focus); outline-offset: -2px; }
+.composer textarea:disabled { opacity: 0.55; cursor: not-allowed; }
+.composer textarea::placeholder { color: var(--color-muted); }
+.btn { flex: none; min-height: 40px; padding: 0 var(--space-md); border: var(--rule-hair) solid var(--color-accent);
+       border-radius: var(--radius-pill); background: var(--color-accent); color: var(--color-accent-ink); font-weight: 500;
+       box-shadow: var(--edge-light); cursor: pointer;
+       transition: background-color var(--dur-micro) var(--ease-out), color var(--dur-micro) var(--ease-out), transform var(--dur-micro) var(--ease-out); }
+.btn:hover { background: color-mix(in oklab, var(--color-accent) 86%, var(--color-ink)); }
+.btn:active { transform: translateY(1px); }
+.btn:disabled { opacity: 0.55; cursor: not-allowed; transform: none; }
+.btn.quiet { border-color: var(--color-rule); background: var(--color-paper); color: var(--color-ink); box-shadow: none; }
+.btn.quiet:hover { background: var(--color-paper-2); }
+.empty .btn { margin-top: var(--space-md); }
 
-  #settings { position: absolute; right: 20px; top: 54px; width: 280px; background: var(--panel); z-index: 5;
-              border: 1px solid var(--line); border-radius: var(--radius); padding: 14px 16px; display: none;
-              box-shadow: 0 8px 30px rgba(0,0,0,.12); }
-  #settings.open { display: block; }
-  .row { margin-bottom: 12px; }
-  .row div { display: flex; justify-content: space-between; font-size: 13px; margin-bottom: 4px; }
-  .row input { width: 100%; accent-color: var(--accent); }
-
-  @media (max-width: 760px) {
-    body { grid-template-columns: 1fr; }
-    aside { position: fixed; inset: 0 30% 0 0; z-index: 10; transform: translateX(-100%); transition: transform .2s; }
-    aside.open { transform: none; }
-    #menu { display: inline-block; }
-  }
+@media (max-width: 40rem) {
+  .mark { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+  .model { max-width: 8rem; }
+  .link { padding: 0 var(--space-xs); }
+  .wide { display: none; }
+}
+@media (pointer: coarse) { .link, .model { min-height: 44px; } }
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation-duration: 0.01ms !important; animation-iteration-count: 1 !important; transition-duration: 0.01ms !important; }
+}
 </style>
 </head>
 <body>
-<aside id="side">
-  <div class="brand"><div class="mark">T</div>TigoAI</div>
-  <button class="new" id="newBtn">+ Yeni sohbet</button>
-  <div id="list"></div>
-  <div class="foot">
-    <label for="model">Model</label>
-    <select id="model"></select>
-    <div class="badge" id="device"></div>
-  </div>
-</aside>
-<main>
-  <header>
-    <button class="icon" id="menu" aria-label="Menü">☰</button>
-    <h1 id="title">Yeni sohbet</h1>
-    <button class="icon" id="gear" aria-label="Ayarlar">Ayarlar</button>
-  </header>
-  <div id="settings">
-    <div class="row"><div><span>Sıcaklık (yaratıcılık)</span><b id="v_sicaklik"></b></div>
-      <input type="range" id="sicaklik" min="0" max="1.5" step="0.05"></div>
-    <div class="row"><div><span>Top-p</span><b id="v_top_p"></b></div>
-      <input type="range" id="top_p" min="0.5" max="1" step="0.05"></div>
-    <div class="row"><div><span>Tekrar cezası</span><b id="v_tekrar_cezasi"></b></div>
-      <input type="range" id="tekrar_cezasi" min="1" max="1.5" step="0.05"></div>
-    <div class="row"><div><span>En fazla token</span><b id="v_max_token"></b></div>
-      <input type="range" id="max_token" min="32" max="800" step="16"></div>
-  </div>
-  <div id="scroll"><div id="msgs"></div></div>
-  <div class="composer">
-    <div class="box">
-      <textarea id="input" rows="1" placeholder="TigoAI'ye yaz..." autofocus></textarea>
-      <button class="send" id="sendBtn">Gönder</button>
+<header class="bar">
+  <h1 class="mark">TigoAI</h1>
+  <label for="model" class="visually-hidden">Model</label>
+  <select id="model" name="model" class="model" hidden></select>
+  <nav class="actions" aria-label="Sohbet">
+    <button type="button" class="link" id="histBtn" aria-expanded="false" aria-controls="hist" hidden>Geçmiş</button>
+    <button type="button" class="link" id="setBtn" aria-expanded="false" aria-controls="settings">Ayarlar</button>
+    <button type="button" class="link" id="newBtn" aria-label="Yeni sohbet">Yeni<span class="wide"> sohbet</span></button>
+  </nav>
+  <section id="hist" class="panel" aria-label="Geçmiş sohbetler" hidden><ul class="hist-list" id="histList"></ul></section>
+  <section id="settings" class="panel" aria-label="Ayarlar" hidden>
+    <div class="field">
+      <div class="field-head"><label for="sicaklik">Sıcaklık</label><output id="v_sicaklik" for="sicaklik"></output></div>
+      <input type="range" id="sicaklik" name="sicaklik" min="0" max="1.5" step="0.05">
     </div>
-    <div class="hint">TigoAI sıfırdan eğitilmiş küçük bir model; bilgi uydurabilir.</div>
+    <div class="field">
+      <div class="field-head"><label for="max_token">En fazla uzunluk</label><output id="v_max_token" for="max_token"></output></div>
+      <input type="range" id="max_token" name="max_token" min="32" max="800" step="16">
+    </div>
+    <p class="note" id="device"></p>
+  </section>
+</header>
+<main class="scroll" id="scroll">
+  <div class="thread" id="thread" role="log">
+    <div class="empty"><h2>Merhaba.</h2><p>TigoAI sıfırdan eğitilmiş küçük bir model; bilgi uydurabilir.</p>
+      <noscript><p>Sohbet için JavaScript gerekli.</p></noscript></div>
   </div>
 </main>
+<form class="composer" id="composer">
+  <label for="input" class="visually-hidden">Mesaj</label>
+  <textarea id="input" name="mesaj" rows="1" placeholder="Bir şey yaz" autocomplete="off" autofocus></textarea>
+  <button type="submit" class="btn" id="send">Gönder</button>
+</form>
 <script>
 const $ = (s) => document.querySelector(s);
 const KEY = { convs: "tigoai.sohbetler", cur: "tigoai.secili", set: "tigoai.ayarlar", model: "tigoai.model" };
-const EXAMPLES = ["Merhaba, sen kimsin?", "Bana kısa bir masal anlatır mısın?",
-                  "Sağlıklı uyku için öneriler verir misin?", "İstanbul hakkında bilgi verir misin?"];
-let convs = JSON.parse(localStorage.getItem(KEY.convs) || "[]");
-let curId = localStorage.getItem(KEY.cur);
-let settings = Object.assign({ sicaklik: 0.7, top_p: 0.9, tekrar_cezasi: 1.1, max_token: 300 },
-                             JSON.parse(localStorage.getItem(KEY.set) || "{}"));
-let models = [];
-let controller = null;
+const read = (k, d) => { try { return JSON.parse(localStorage.getItem(k)) ?? d; } catch { return d; } };
+let convs = read(KEY.convs, []);
+let curId = localStorage.getItem(KEY.cur) || null;
+let settings = { sicaklik: 0.7, top_p: 0.9, tekrar_cezasi: 1.1, max_token: 300, ...read(KEY.set, {}) };
+let models = [], device = "", status = "yukleniyor", controller = null;
 
-const save = () => { localStorage.setItem(KEY.convs, JSON.stringify(convs)); localStorage.setItem(KEY.cur, curId || ""); };
-const current = () => convs.find((c) => c.id === curId);
+const fmt = (n, d = 1) => Number(n).toLocaleString("tr-TR", { minimumFractionDigits: d === 2 ? 2 : 0, maximumFractionDigits: d });
 const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls;
                                  if (text !== undefined) e.textContent = text; return e; };
+const save = () => { localStorage.setItem(KEY.convs, JSON.stringify(convs)); localStorage.setItem(KEY.cur, curId || ""); };
+const current = () => convs.find((c) => c.id === curId);
 const modelInfo = () => models.find((m) => m.ad === $("#model").value);
+const scrollDown = (force) => { const sc = $("#scroll");
+  if (force || sc.scrollHeight - sc.scrollTop - sc.clientHeight < 120) sc.scrollTop = sc.scrollHeight; };
 
 async function loadModels() {
+  status = "yukleniyor"; render();
   try {
-    const d = await (await fetch("/api/modeller")).json();
-    models = d.modeller;
-    $("#device").textContent = d.cihaz === "cuda" ? "Çalıştığı yer: GPU" : "Çalıştığı yer: CPU";
-  } catch { models = []; $("#device").textContent = "Sunucuya ulaşılamadı"; }
-  const sel = $("#model");
-  sel.innerHTML = "";
-  for (const m of models) {
-    const label = `${m.ad} · ${m.parametre_M}M${m.sohbet ? "" : " · ham"}`;
-    sel.append(new Option(label, m.ad));
-  }
+    const res = await fetch("/api/modeller");
+    if (!res.ok) throw new Error(res.statusText);
+    const d = await res.json();
+    models = d.modeller; device = d.cihaz; status = "hazir";
+  } catch { models = []; status = "hata"; }
+  $("#model").replaceChildren(...models.map((m) =>
+    new Option(`${m.ad} (${fmt(m.parametre_M)}M${m.sohbet ? "" : ", ham"})`, m.ad)));
   const saved = localStorage.getItem(KEY.model);
-  if (saved && models.some((m) => m.ad === saved)) sel.value = saved;
+  if (saved && models.some((m) => m.ad === saved)) $("#model").value = saved;
   render();
 }
 
-function renderList() {
-  const list = $("#list");
-  list.innerHTML = "";
-  for (const c of [...convs].sort((a, b) => b.updated - a.updated)) {
-    const it = el("div", "item" + (c.id === curId ? " on" : ""));
-    it.append(el("span", "", c.title || "Yeni sohbet"));
-    const del = el("button", "", "×");
-    del.title = "Sil";
-    del.onclick = (e) => { e.stopPropagation(); convs = convs.filter((x) => x.id !== c.id);
-                           if (curId === c.id) curId = null; save(); render(); };
-    it.append(del);
-    it.onclick = () => { if (controller) return; curId = c.id; save(); render(); $("#side").classList.remove("open"); };
-    list.append(it);
-  }
-}
-
-function renderEmpty(box) {
+function emptyState() {
+  const m = modelInfo();
+  const [title, line, retry] =
+    status === "yukleniyor" ? ["", "Modeller yükleniyor.", false]
+    : status === "hata" ? ["Sunucuya ulaşılamadı", "Sohbet.bat penceresi açık olmalı.", true]
+    : !models.length ? ["Henüz model yok", "Gece.bat ile eğitimi başlat; ilk model sabah burada görünür.", false]
+    : m && !m.sohbet ? ["Ham model", "Bu model sohbet etmez, yazdığın metni devam ettirir.", false]
+    : ["Merhaba.", "TigoAI sıfırdan eğitilmiş küçük bir model; bilgi uydurabilir.", false];
   const wrap = el("div", "empty");
-  wrap.append(Object.assign(el("div", "mark", "T"), { style: "width:48px;height:48px;margin:0 auto;font-size:24px;border-radius:14px" }));
-  wrap.append(el("h2", "", "TigoAI"));
-  if (!models.length) {
-    wrap.append(el("p", "", "Sıfırdan eğitilmiş Türkçe sohbet modeli"));
-    wrap.append(el("div", "notice",
-      "Henüz eğitilmiş model yok. Gece.bat ile eğitimi başlat; ilk model sabah burada görünür."));
-  } else {
-    const m = modelInfo();
-    wrap.append(el("p", "", m && !m.sohbet
-      ? "Bu ham (ön eğitim) model: sohbet etmez, yazdığın metni devam ettirir."
-      : "Sıfırdan eğitilmiş Türkçe sohbet modeli"));
-    const chips = el("div", "chips");
-    for (const ex of EXAMPLES) { const b = el("button", "chip", ex); b.onclick = () => send(ex); chips.append(b); }
-    wrap.append(chips);
-  }
-  box.append(wrap);
+  if (title) wrap.append(el("h2", "", title));
+  wrap.append(el("p", "", line));
+  if (retry) { const b = el("button", "btn quiet", "Tekrar dene"); b.type = "button"; b.onclick = loadModels; wrap.append(b); }
+  return wrap;
 }
 
-function renderMessages() {
-  const box = $("#msgs");
-  box.innerHTML = "";
-  const c = current();
-  $("#title").textContent = c ? c.title : "Yeni sohbet";
-  if (!c || !c.messages.length) return renderEmpty(box);
+function renderThread() {
+  const box = $("#thread"), c = current();
+  box.replaceChildren();
+  if (!c || !c.messages.length) { box.append(emptyState()); return; }
   c.messages.forEach((m, i) => {
     if (m.role === "user") { box.append(el("div", "msg user", m.content)); return; }
-    const row = el("div", "msg assistant");
-    row.append(el("div", "mark", "T"));
-    const body = el("div");
-    const text = el("div", "", m.content);
-    if (controller && i === c.messages.length - 1) text.classList.add("caret");
-    body.append(text);
-    if (m.hata) body.append(el("div", "meta err", "Hata: " + m.hata));
-    else if (m.sure) body.append(el("div", "meta", `${m.model || ""} · ${m.sure} sn`));
-    row.append(body);
+    const row = el("div", "msg bot"), text = el("div", "", m.content);
+    if (controller && i === c.messages.length - 1) { text.classList.add("typing"); row.setAttribute("aria-busy", "true"); }
+    row.append(text);
+    if (m.hata) row.append(el("p", "meta err", `Cevap alınamadı: ${m.hata}`));
+    else if (m.durdu) row.append(el("p", "meta", "Durduruldu"));
+    else if (m.sure != null) row.append(el("p", "meta", `${m.model ? m.model + ", " : ""}${fmt(m.sure)} sn`));
     box.append(row);
   });
-  const sc = $("#scroll");
-  sc.scrollTop = sc.scrollHeight;
+  scrollDown(true);
+}
+
+function renderHistory() {
+  const list = $("#histList"), done = convs.filter((c) => c.messages.length).sort((a, b) => b.updated - a.updated);
+  list.replaceChildren();
+  for (const c of done) {
+    const name = c.title || "Adsız sohbet", li = el("li");
+    const open = el("button", "link hist-open", name), del = el("button", "link hist-del", "Sil");
+    open.type = del.type = "button";
+    if (c.id === curId) open.setAttribute("aria-current", "true");
+    open.onclick = () => { if (controller) return; curId = c.id; save(); closePanels(); render(); };
+    del.setAttribute("aria-label", `Sil: ${name}`);
+    del.onclick = (e) => {
+      e.stopPropagation();
+      if (!del.dataset.arm) { del.dataset.arm = "1"; del.textContent = "Emin misin?"; return; }
+      convs = convs.filter((x) => x.id !== c.id);
+      if (curId === c.id) curId = null;
+      save(); render();
+      if (!convs.some((x) => x.messages.length)) closePanels();
+    };
+    del.onblur = () => { delete del.dataset.arm; del.textContent = "Sil"; };
+    li.append(open, del); list.append(li);
+  }
+  $("#histBtn").hidden = !done.length;
 }
 
 function render() {
-  renderList();
-  renderMessages();
   const busy = !!controller;
-  $("#sendBtn").textContent = busy ? "Durdur" : "Gönder";
-  $("#sendBtn").disabled = !busy && !models.length;
+  $("#model").hidden = !models.length;
+  $("#model").disabled = busy;
+  $("#newBtn").disabled = busy;
+  renderHistory();
+  renderThread();
+  const send = $("#send");
+  send.textContent = busy ? "Durdur" : "Gönder";
+  send.classList.toggle("quiet", busy);
+  send.disabled = !busy && !models.length;
+  $("#input").disabled = !models.length;
+  $("#device").textContent = device ? `Çalıştığı yer: ${device === "cuda" ? "ekran kartı" : "işlemci"}` : "";
 }
 
 async function send(text) {
-  text = (text || "").trim();
+  text = text.trim();
   if (!text || controller || !models.length) return;
   let c = current();
   if (!c) { c = { id: crypto.randomUUID(), title: "", messages: [], updated: Date.now() }; convs.push(c); curId = c.id; }
@@ -246,15 +291,15 @@ async function send(text) {
   c.messages.push(reply);
   c.updated = Date.now();
   controller = new AbortController();
-  save(); render();
+  closePanels(); save(); render();
   try {
     const res = await fetch("/api/sohbet", {
       method: "POST", headers: { "Content-Type": "application/json" }, signal: controller.signal,
       body: JSON.stringify({ model, messages: history, ...settings }),
     });
-    if (!res.ok) { const e = await res.json().catch(() => ({})); throw new Error(JSON.stringify(e.detail || res.statusText)); }
-    const reader = res.body.getReader();
-    const dec = new TextDecoder();
+    if (!res.ok) { const e = await res.json().catch(() => ({}));
+                   throw new Error(typeof e.detail === "string" ? e.detail : res.statusText); }
+    const reader = res.body.getReader(), dec = new TextDecoder();
     let buf = "";
     for (;;) {
       const { value, done } = await reader.read();
@@ -265,37 +310,62 @@ async function send(text) {
         const line = buf.slice(0, i); buf = buf.slice(i + 2);
         if (!line.startsWith("data: ")) continue;
         const ev = JSON.parse(line.slice(6));
-        if (ev.t) { reply.content += ev.t; const t = $("#msgs .caret");
-                    if (t) t.textContent = reply.content;
-                    $("#scroll").scrollTop = $("#scroll").scrollHeight; }
+        if (ev.t) { reply.content += ev.t; const t = $("#thread .typing"); if (t) t.textContent = reply.content; scrollDown(); }
         else if (ev.hata) throw new Error(ev.hata);
         else if (ev.bitti) reply.sure = ev.sure;
       }
     }
   } catch (e) {
-    if (e.name !== "AbortError") reply.hata = e.message;
+    if (e.name === "AbortError") reply.durdu = true; else reply.hata = e.message;
   } finally {
     controller = null;
-    if (!reply.content && !reply.hata) reply.content = "(boş cevap)";
-    save(); render();
+    if (!reply.content && !reply.hata && !reply.durdu) reply.content = "(boş cevap)";
+    save(); render(); $("#input").focus();
   }
 }
 
-$("#sendBtn").onclick = () => { if (controller) controller.abort(); else { send($("#input").value); $("#input").value = ""; autoGrow(); } };
-$("#input").addEventListener("keydown", (e) => {
-  if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); if (!controller) { send($("#input").value); $("#input").value = ""; autoGrow(); } }
-});
-const autoGrow = () => { const t = $("#input"); t.style.height = "auto"; t.style.height = Math.min(t.scrollHeight, 200) + "px"; };
-$("#input").addEventListener("input", autoGrow);
-$("#newBtn").onclick = () => { if (controller) return; curId = null; save(); render(); $("#input").focus(); $("#side").classList.remove("open"); };
+function closePanels() {
+  for (const p of document.querySelectorAll(".panel")) p.hidden = true;
+  for (const b of document.querySelectorAll("[aria-controls]")) b.setAttribute("aria-expanded", "false");
+}
+function togglePanel(id) {
+  const opening = $("#" + id).hidden;
+  closePanels();
+  if (opening) { $("#" + id).hidden = false; $(`[aria-controls="${id}"]`).setAttribute("aria-expanded", "true"); }
+}
+const autoGrow = () => {
+  const t = $("#input");
+  t.style.height = "auto";
+  const h = t.scrollHeight + t.offsetHeight - t.clientHeight;  // kenarliklar dahil: kaydirma cubugu cikmasin
+  t.style.height = Math.min(h, 200) + "px";
+  t.style.overflowY = h > 200 ? "auto" : "hidden";
+};
+
+$("#histBtn").onclick = () => togglePanel("hist");
+$("#setBtn").onclick = () => togglePanel("settings");
+$("#newBtn").onclick = () => { if (controller) return; curId = null; save(); closePanels(); render(); $("#input").focus(); };
 $("#model").onchange = () => { localStorage.setItem(KEY.model, $("#model").value); render(); };
-$("#gear").onclick = () => $("#settings").classList.toggle("open");
-$("#menu").onclick = () => $("#side").classList.toggle("open");
-for (const k of Object.keys(settings)) {
+$("#composer").addEventListener("submit", (e) => {
+  e.preventDefault();
+  if (controller) { controller.abort(); return; }
+  const t = $("#input"), v = t.value;
+  if (!v.trim()) return;
+  t.value = ""; autoGrow(); send(v);
+});
+$("#input").addEventListener("keydown", (e) => {
+  if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); if (!controller) $("#composer").requestSubmit(); }
+});
+$("#input").addEventListener("input", autoGrow);
+document.addEventListener("click", (e) => { if (!e.target.closest(".panel, [aria-controls]")) closePanels(); });
+document.addEventListener("keydown", (e) => {
+  const open = document.querySelector(".panel:not([hidden])");
+  if (e.key === "Escape" && open) { closePanels(); $(`[aria-controls="${open.id}"]`).focus(); }
+});
+for (const k of ["sicaklik", "max_token"]) {
   const inp = $("#" + k), out = $("#v_" + k);
-  inp.value = settings[k]; out.textContent = settings[k];
-  inp.oninput = () => { settings[k] = Number(inp.value); out.textContent = inp.value;
-                        localStorage.setItem(KEY.set, JSON.stringify(settings)); };
+  const show = () => { out.textContent = k === "sicaklik" ? fmt(settings[k], 2) : `${settings[k]} token`; };
+  inp.value = settings[k]; show();
+  inp.oninput = () => { settings[k] = Number(inp.value); show(); localStorage.setItem(KEY.set, JSON.stringify(settings)); };
 }
 loadModels();
 </script>
