@@ -61,7 +61,8 @@ def pretrain_sources() -> list[tuple]:
 
 
 def build_pretrain_trainer(preset: str, run: str, optim: str, tokens: int, compile_: bool | None = None,
-                           micro_batch: int | None = None, echo: bool = True) -> Trainer:
+                           micro_batch: int | None = None, echo: bool = True, grow_data: bool = False) -> Trainer:
+    """grow_data: devam eden kosu sonradan hazirlanan veriyi de kullansin (pencereler bir kez genisler)."""
     presets = paths.load_presets()
     pm = paths.model_preset(preset)
     tok = TigoTokenizer(paths.TOKENIZER_PATH)
@@ -77,7 +78,8 @@ def build_pretrain_trainer(preset: str, run: str, optim: str, tokens: int, compi
     device = "cuda" if torch.cuda.is_available() else "cpu"
     prior = paths.CKPT_DIR / run / "run.json"
     limits = json.loads(prior.read_text(encoding="utf-8")).get("data_windows") if prior.exists() else None
-    data = PretrainData(pretrain_sources(), mcfg.seq_len, rc.micro_batch, rc.grad_accum, rc.seed, device, limits)
+    data = PretrainData(pretrain_sources(), mcfg.seq_len, rc.micro_batch, rc.grad_accum, rc.seed, device, limits,
+                        grow=grow_data)
     rc.data_windows = list(data.n_windows)
     evaluator = PretrainEval(paths.PRETRAIN_DIR / "val.bin", mcfg.seq_len, 256, rc.micro_batch, tok, device,
                              max_tokens=committed_tokens().get("val.bin", 0))

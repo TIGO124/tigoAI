@@ -48,7 +48,7 @@ class RunConfig:
     seed: int = 1337
     compile: bool = False
     init_from: str | None = None
-    data_windows: list | None = None  # on egitim: kaynak basina pencere sayisi (devamda sabit)
+    data_windows: list | None = None  # on egitim: kaynak basina pencere sayisi (devamda sabit, istenirse buyur)
 
     @property
     def grad_accum(self) -> int:
@@ -193,6 +193,12 @@ class Trainer:
             if state["step"] >= int(old_total * (1 - self.rc.decay_frac)):
                 raise SystemExit("Hedef token degistirilemez: ogrenme hizi dususu baslamis.")
             self._log_line(f"Hedef token guncellendi: {old['target_tokens']:,} -> {self.rc.target_tokens:,}")
+            self._log_json({"olay": "hedef_guncellendi", "adim": state["step"], "eski": old["target_tokens"],
+                            "yeni": self.rc.target_tokens})
+        old_win, new_win = old.get("data_windows"), self.rc.data_windows
+        if old_win and new_win and list(old_win) != list(new_win):
+            self._log_line(f"Veri genisletildi: pencereler {old_win} -> {new_win} (karistirma yenilendi)")
+            self._log_json({"olay": "veri_genisledi", "adim": state["step"], "eski": old_win, "yeni": new_win})
         self.model.load_state_dict(state["model"])
         for opt, sd in zip(self.opts, state["optims"]):
             opt.load_state_dict(sd)

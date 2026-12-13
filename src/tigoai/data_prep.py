@@ -6,8 +6,8 @@ iner. Bir indirme uzun sure bitmezse surec kendini yeniden baslatir (ilerleme ka
 
 Komutlar:
     python -m tigoai.data_prep tokenizer
-    python -m tigoai.data_prep tokenize --tokens 3.2B
-    python -m tigoai.data_prep hepsi --tokens 3.2B
+    python -m tigoai.data_prep tokenize --tokens 6B
+    python -m tigoai.data_prep hepsi --tokens 6B
     python -m tigoai.data_prep durum
 """
 from __future__ import annotations
@@ -45,7 +45,7 @@ FILE_GB = 1.5  # bir ham parquet dosyasi en fazla bu kadar yer tutar
 STALL_SEC = 30 * 60  # bir dosya bu surede inmezse surec yeniden baslar
 EXIT_STALL = 3
 MAX_RESTARTS = 20
-DEFAULT_TOKENS = "3.2B"
+DEFAULT_TOKENS = "6B"  # FineWeb2-HQ Turkce ~5.3B: pratikte butun dosyalar
 LOCK = "hazirlaniyor.lock"
 
 PII = re.compile(

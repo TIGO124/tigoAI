@@ -33,11 +33,14 @@ class PretrainData:
         seed: int = 1337,
         device: str = "cpu",
         limits: list[int] | None = None,
+        grow: bool = False,
     ):
         """sources: (yol, tekrar) ya da (yol, tekrar, en_fazla_token). en_fazla_token verilirse
         dosyanin sadece o kismi eslenir (veri hazirlama hala dosyaya ekliyorsa yarim kismi okumaz).
         limits: kaynak basina en fazla pencere. Devam eden egitimde veri sonradan buyurse
-        bile ayni pencere sirasini korumak icin ilk calismadaki sayilar verilir."""
+        bile ayni pencere sirasini korumak icin ilk calismadaki sayilar verilir.
+        grow: limits sadece alt sinir olur, sonradan eklenen veri de kullanilir. Pencere sayisi
+        degisince karistirma sirasi da degisir; bu yuzden veri hazirlama bittiginde bir kez yapilir."""
         self.seq_len, self.micro_batch, self.grad_accum = seq_len, micro_batch, grad_accum
         self.seed, self.device = seed, device
         self.bins, self.n_windows, self.repeats = [], [], []
@@ -47,7 +50,8 @@ class PretrainData:
             if limits is not None:
                 if i >= len(limits) or n < limits[i]:
                     raise ValueError(f"{path}: veri ilk calismadakinden az ({n} < {limits[i] if i < len(limits) else '?'})")
-                n = limits[i]
+                if not grow:
+                    n = limits[i]
             if n <= 0:
                 raise ValueError(f"{path} cok kucuk")
             self.bins.append(arr)

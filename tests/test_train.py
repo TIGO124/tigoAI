@@ -105,6 +105,61 @@ def test_oom_halves_micro_batch_and_keeps_rows(tmp_path, monkeypatch):
     assert torch.equal(rows_before, rows_after)  # ayni adim ayni satirlar
 
 
+def test_data_windows_grow_only_when_allowed(tmp_path):
+    import numpy as np
+    import pytest
+
+    from tigoai.dataset import PretrainData
+
+    path = tmp_path / "d.bin"
+    (np.arange(0, 16 * 64 + 1) % CFG.vocab_size).astype(np.uint16).tofile(path)  # 64 pencere
+    assert PretrainData([(path, 1)], CFG.seq_len, 4, 2, limits=[40]).n_windows == [40]
+    assert PretrainData([(path, 1)], CFG.seq_len, 4, 2, limits=[40], grow=True).n_windows == [64]
+    with pytest.raises(ValueError):  # veri kuculduyse buyutme de reddeder
+        PretrainData([(path, 1)], CFG.seq_len, 4, 2, limits=[100], grow=True)
+
+
+def test_resume_logs_target_and_data_growth(tmp_path, monkeypatch):
+    monkeypatch.setattr(paths, "MODEL_DIR", tmp_path / "models")
+    stop = tmp_path / "logs" / "DUR"
+    rc = run_cfg("g", 6)
+    rc.data_windows = [40, 5]
+    assert make_trainer(tmp_path, rc, RandomData(stop_file=stop, stop_after_step=1)).run() == "durdu"
+    rc2 = run_cfg("g", 12)  # hedef iki katina, veri buyudu
+    rc2.data_windows = [64, 5]
+    b = make_trainer(tmp_path, rc2, RandomData())
+    log = [json.loads(l) for l in open(tmp_path / "logs" / "g.jsonl", encoding="utf-8")]
+    events = [(r["olay"], r["eski"], r["yeni"]) for r in log if "olay" in r]
+    assert events == [("hedef_guncellendi", rc.target_tokens, rc2.target_tokens),
+                      ("veri_genisledi", [40, 5], [64, 5])]
+    assert b.step == 2 and b.run() == "bitti" and b.step == 12
+    assert json.loads((tmp_path / "ckpt" / "g" / "run.json").read_text(encoding="utf-8"))["data_windows"] == [64, 5]
+
+
+def test_job_grows_data_only_after_prep_finished(monkeypatch):
+    from tigoai import data_prep, jobs
+
+    grows = []
+
+    class FakeTrainer:
+        def run(self, deadline):
+            return "durdu"
+
+    def fake_build(*args, grow_data=False, **kwargs):
+        grows.append(grow_data)
+        return FakeTrainer()
+
+    monkeypatch.setattr(jobs, "wait_for_data", lambda job, deadline: True)
+    monkeypatch.setattr(jobs, "build_pretrain_trainer", fake_build)
+    job = {"ad": "x", "tur": "pretrain", "preset": "mini", "optim": "muon", "tokens": "1M", "tam_veri": True}
+    for lock, complete in ((123, True), (None, False), (None, True)):  # calisiyor, yarim, bitti
+        monkeypatch.setattr(data_prep, "lock_pid", lambda: lock)
+        monkeypatch.setattr(data_prep, "is_complete", lambda target: complete)
+        assert jobs.run_job(job, {"bitti": {}}, None) == "durdu"
+    jobs.run_job({**job, "tam_veri": False}, {"bitti": {}}, None)  # kisa isler hic buyumez
+    assert grows == [False, False, True, False]
+
+
 def test_parse_deadline_formats():
     from datetime import datetime
 

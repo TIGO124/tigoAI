@@ -24,7 +24,7 @@ JOBS = [
     {"ad": "ab-muon", "tur": "pretrain", "preset": "mini", "optim": "muon", "tokens": "30M"},
     {"ad": "mini", "tur": "pretrain", "preset": "mini", "optim": "kazanan", "tokens": "300M"},
     {"ad": "mini-sohbet", "tur": "sft", "base": "mini", "epochs": 1},
-    {"ad": "orta", "tur": "pretrain", "preset": "orta", "optim": "kazanan", "tokens": "3B", "tam_veri": True},
+    {"ad": "orta", "tur": "pretrain", "preset": "orta", "optim": "kazanan", "tokens": "6B", "tam_veri": True},
     {"ad": "orta-sohbet", "tur": "sft", "base": "orta"},
 ]
 STATE = paths.LOG_DIR / "jobs.json"
@@ -113,12 +113,24 @@ def wait_for_data(job: dict, deadline) -> bool:
     return True
 
 
+def data_ready() -> bool:
+    """Veri hazirlama bitti mi: calismiyor ve hedefe ulasti (ya da butun dosyalar islendi)."""
+    from .data_prep import DEFAULT_TOKENS, is_complete, lock_pid
+
+    return lock_pid() is None and is_complete(parse_tokens(DEFAULT_TOKENS))
+
+
 def run_job(job: dict, state: dict, deadline) -> str:
     if job["tur"] == "pretrain":
         if job.get("tam_veri") and not wait_for_data(job, deadline):
             return "durdu"
         optim = winner(state) if job["optim"] == "kazanan" else job["optim"]
-        trainer = build_pretrain_trainer(job["preset"], job["ad"], optim, parse_tokens(job["tokens"]))
+        # Devam eden uzun kosu, veri hazirlama tamamen bitince yeni veriyi bir kez ekler (yarim veriyle degil).
+        grow = bool(job.get("tam_veri")) and data_ready()
+        if job.get("tam_veri") and not grow:
+            print("Veri hazirlama bitmemis; yeni veri bittigi gece eklenecek, bu gece eldekiyle devam.", flush=True)
+        trainer = build_pretrain_trainer(job["preset"], job["ad"], optim, parse_tokens(job["tokens"]),
+                                         grow_data=grow)
     else:
         from .sft import build_sft_trainer
 
