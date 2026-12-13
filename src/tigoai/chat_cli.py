@@ -1,26 +1,33 @@
 """Terminalden (cmd) sade sohbet.
 
 Ornek: python -m tigoai.chat_cli --model mini-sohbet
-Komutlar: /yeni, /model, /model 2, /sicaklik 0.8, /yardim, /cik
+Bos satirda '/' yazinca komut menusu acilir: en ustte arama satiri, ok tuslari ya da fareyle secim.
+Komutlar elle de yazilir: /yeni, /model 2, /sicaklik 0.8, /yardim, /cik
 Cevap yazilirken Ctrl+C cevabi durdurur; bos satirda Ctrl+C cikar.
 """
 from __future__ import annotations
 
 import argparse
+import contextlib
 import os
 import sys
 from typing import Callable
 
 from .engine import ChatEngine
 
-HELP = [
-    ("/yeni", "yeni sohbet"),
-    ("/model", "modelleri listele, /model 2 ile değiştir"),
-    ("/sicaklik 0.8", "yaratıcılık, 0,1 ile 1,5 arası"),
-    ("/cik", "çıkış"),
-    ("Ctrl+C", "yazılan cevabı durdurur"),
+# (komut, aciklama, tur): 'calistir' hemen calisir, 'deger' satira yazilip deger bekler, 'model' model listesini acar
+COMMANDS = [
+    ("/yeni", "Yeni sohbet başlat", "calistir"),
+    ("/model", "Modeli değiştir", "model"),
+    ("/sicaklik", "Yaratıcılığı ayarla, 0,1 ile 1,5 arası", "deger"),
+    ("/yardim", "Komutları göster", "calistir"),
+    ("/cik", "Çıkış", "calistir"),
 ]
-ALIASES = {"/yardım": "/yardim", "/?": "/yardim", "/çık": "/cik", "/çik": "/cik", "/q": "/cik", "/sıcaklık": "/sicaklik"}
+ALIASES = {"/": "/yardim", "/yardım": "/yardim", "/?": "/yardim", "/çık": "/cik", "/çik": "/cik", "/q": "/cik",
+           "/sıcaklık": "/sicaklik"}
+HINT = "↑↓ seç  Enter onayla  Tab tamamla  Esc kapat"
+ACCENT = "#5ebab0"  # web arayuzundeki teal
+_FOLD = str.maketrans("ıİşŞçÇğĞöÖüÜ", "iissccggoouu")
 
 
 class Style:
@@ -39,7 +46,7 @@ class Style:
         return self._wrap("1", text)
 
     def accent(self, text: str) -> str:
-        return self._wrap("38;2;94;186;176", text)  # web arayuzundeki teal
+        return self._wrap("38;2;94;186;176", text)
 
 
 def color_ok(stream) -> bool:
@@ -82,8 +89,220 @@ def model_table(models: list[dict], current: str, st: Style) -> str:
     return "\n".join(rows)
 
 
+def fold(text: str) -> str:
+    return text.translate(_FOLD).lower()
+
+
+def filter_items(items: list[tuple[str, str, str]], query: str) -> list[tuple[str, str, str]]:
+    """Arama: once bastan eslesenler, sonra icinde gecenler; Turkce harfe duyarsiz."""
+    q = fold(query.strip()).lstrip("/")
+    if not q:
+        return list(items)
+    head = [it for it in items if fold(it[0]).lstrip("/").startswith(q)]
+    return head + [it for it in items if it not in head and q in fold(f"{it[0]} {it[1]}")]
+
+
+@contextlib.contextmanager
+def console_mode_kept():
+    """Konsol giris kipini sakla, cikista geri yukle (menu acikken QuickEdit kapatiliyor)."""
+    if os.name != "nt":
+        yield None
+        return
+    import ctypes
+
+    k32 = ctypes.windll.kernel32
+    handle, mode = k32.GetStdHandle(-10), ctypes.c_uint32()
+    saved = mode.value if k32.GetConsoleMode(handle, ctypes.byref(mode)) else None
+    try:
+        yield saved
+    finally:
+        if saved is not None:
+            k32.SetConsoleMode(handle, saved)
+
+
+class MenuPrompt:
+    """Tek satir okur. Bos satirda '/' komut menusunu acar: ustte arama satiri, altinda liste.
+
+    Ok tuslari ve fare tekeri secer, Enter ya da tiklama onaylar, Tab ya da bosluk komutu satira yazar,
+    Esc kapatir. /model secilince model listesi ayni sekilde acilir.
+    """
+
+    MAX_ROWS = 8
+
+    def __init__(self, list_models: Callable[[], list[dict]], current: Callable[[], str], prompt: str = "› "):
+        from prompt_toolkit.application import Application
+        from prompt_toolkit.buffer import Buffer
+        from prompt_toolkit.filters import Condition
+        from prompt_toolkit.layout import ConditionalContainer, HSplit, Layout, Window
+        from prompt_toolkit.layout.controls import BufferControl, FormattedTextControl
+        from prompt_toolkit.layout.processors import AfterInput, BeforeInput
+        from prompt_toolkit.styles import Style as PtStyle
+
+        self.list_models, self.current, self.prompt = list_models, current, prompt
+        self.mode: str | None = None  # None: normal satir; 'komut' ya da 'model': menu acik
+        self.items: list[tuple[str, str, str]] = []
+        self.index = 0
+        self._saved_mode: int | None = None
+        self.buf = Buffer(multiline=False, on_text_changed=lambda _: setattr(self, "index", 0))
+        is_open = Condition(lambda: self.mode is not None)
+        line = BufferControl(self.buf, input_processors=[BeforeInput(self._prefix), AfterInput(self._placeholder)])
+        self.app = Application(
+            layout=Layout(HSplit([
+                Window(line, dont_extend_height=True, wrap_lines=True),
+                ConditionalContainer(Window(FormattedTextControl(self._menu), dont_extend_height=True), filter=is_open),
+            ])),
+            key_bindings=self._bindings(is_open, Condition(lambda: not self.buf.text)),
+            style=PtStyle.from_dict({"prompt": ACCENT, "pointer": f"{ACCENT} bold", "selected": f"{ACCENT} bold",
+                                     "desc": "#8a8a8a", "hint": "#6c6c6c"}),
+            mouse_support=is_open,
+            full_screen=False,
+        )
+
+    def run(self) -> str:
+        with console_mode_kept() as self._saved_mode:
+            return self.app.run()
+
+    def _quick_edit(self, off: bool) -> None:
+        """Eski cmd penceresi (conhost): menu acikken QuickEdit kapali ki tiklama metin secmesin, menuye gitsin."""
+        if self._saved_mode is None:
+            return
+        import ctypes
+
+        k32 = ctypes.windll.kernel32
+        handle, cur = k32.GetStdHandle(-10), ctypes.c_uint32()
+        if k32.GetConsoleMode(handle, ctypes.byref(cur)):
+            keep = 0x10 if off else self._saved_mode & 0x50  # fare girisi (0x10), QuickEdit (0x40)
+            k32.SetConsoleMode(handle, (cur.value & ~0x50) | 0x80 | keep)
+
+    # ------------------------------------------------------------ durum
+    def matches(self) -> list[tuple[str, str, str]]:
+        return filter_items(self.items, self.buf.text) if self.mode else []
+
+    def open(self, mode: str) -> None:
+        self._quick_edit(off=True)
+        self.mode = mode
+        self.buf.reset()
+        if mode == "komut":
+            self.items, self.index = COMMANDS, 0
+            return
+        cur = self.current()
+        self.items = [(m["ad"], f"{num(m['parametre_M'])}M {'sohbet' if m['sohbet'] else 'ham'}"
+                       + ("  seçili" if m["ad"] == cur else ""), "secim") for m in self.list_models()]
+        self.index = next((i for i, it in enumerate(self.items) if it[0] == cur), 0)
+
+    def close(self, text: str = "") -> None:
+        self._quick_edit(off=False)
+        self.mode = None
+        self.buf.text = text
+        self.buf.cursor_position = len(text)
+
+    def move(self, step: int) -> None:
+        n = len(self.matches())
+        if n:
+            self.index = (self.index + step) % n
+
+    def choose(self, i: int | None = None) -> None:
+        found = self.matches()
+        if not found:
+            return
+        label, _, kind = found[self.index if i is None else i]
+        if kind == "model":
+            self.open("model")
+        elif kind == "deger":
+            self.close(label + " ")
+        else:
+            self.finish(f"/model {label}" if kind == "secim" else label)
+
+    def complete(self) -> None:
+        found = self.matches()
+        if found:
+            label, _, kind = found[self.index]
+            self.close(f"/model {label}" if kind == "secim" else label + " ")
+
+    def finish(self, text: str) -> None:
+        self.close(text)  # son cizimde menu yerine secilen satir kalsin
+        self.app.exit(result=text)
+
+    # ------------------------------------------------------------ cizim ve tuslar
+    def _prefix(self):
+        return [("class:prompt", self.prompt + {"komut": "/", "model": "model: "}.get(self.mode or "", ""))]
+
+    def _placeholder(self):
+        if self.mode and not self.buf.text:
+            return [("class:hint", "komut ara" if self.mode == "komut" else "model ara")]
+        return []
+
+    def _click(self, i: int):
+        from prompt_toolkit.mouse_events import MouseEventType
+
+        def handler(ev):
+            if ev.event_type == MouseEventType.MOUSE_UP:
+                self.index = i
+                self.choose(i)
+            elif ev.event_type == MouseEventType.SCROLL_UP:
+                self.move(-1)
+            elif ev.event_type == MouseEventType.SCROLL_DOWN:
+                self.move(1)
+            else:
+                return NotImplemented
+            return None
+
+        return handler
+
+    def _menu(self):
+        found = self.matches()
+        if not found:
+            return [("class:hint", "  sonuç yok\n"), ("class:hint", "  " + HINT)]
+        first = max(0, self.index - self.MAX_ROWS + 1)
+        width = max(len(it[0]) for it in found)
+        out = []
+        for i in range(first, min(len(found), first + self.MAX_ROWS)):
+            label, desc, _ = found[i]
+            on, click = i == self.index, self._click(i)
+            out += [("class:pointer", "  ▸ " if on else "    ", click),
+                    ("class:selected" if on else "", label.ljust(width), click),
+                    ("class:desc", f"   {desc}", click), ("", "\n")]
+        return out + [("class:hint", "  " + HINT)]
+
+    def _bindings(self, is_open, empty):
+        from prompt_toolkit.filters import Condition
+        from prompt_toolkit.key_binding import KeyBindings
+
+        kb = KeyBindings()
+        kb.add("/", filter=~is_open & empty)(lambda e: self.open("komut"))
+        kb.add("up", filter=is_open)(lambda e: self.move(-1))
+        kb.add("down", filter=is_open)(lambda e: self.move(1))
+        kb.add("enter", filter=is_open)(lambda e: self.choose())
+        kb.add("tab", filter=is_open)(lambda e: self.complete())
+        kb.add(" ", filter=is_open & Condition(lambda: self.mode == "komut"))(lambda e: self.complete())
+        kb.add("escape", filter=is_open, eager=True)(lambda e: self.close())
+        kb.add("backspace", filter=is_open & empty)(
+            lambda e: self.open("komut") if self.mode == "model" else self.close())
+        kb.add("enter", filter=~is_open)(lambda e: e.app.exit(result=self.buf.text))
+        kb.add("c-c")(lambda e: e.app.exit(exception=KeyboardInterrupt))
+        kb.add("c-d", filter=~is_open & empty)(lambda e: e.app.exit(exception=EOFError))
+        return kb
+
+
+def make_reader(eng: ChatEngine, current: Callable[[], str], st: Style) -> Callable[[str], str]:
+    """Gercek terminalde menulu okuyucu; boru, test ya da kutuphane eksikse duz input()."""
+    if sys.stdin.isatty() and sys.stdout.isatty():
+        try:
+            import prompt_toolkit  # noqa: F401
+
+            return lambda prompt: MenuPrompt(eng.list_models, current, prompt).run()
+        except ImportError:
+            pass
+
+    def plain(prompt: str) -> str:
+        print(st.accent(prompt.rstrip()) + " ", end="", flush=True)
+        return input()
+
+    return plain
+
+
 def main(argv: list[str] | None = None, engine: ChatEngine | None = None,
-         read: Callable[[str], str] = input) -> None:
+         read: Callable[[str], str] | None = None) -> None:
     ap = argparse.ArgumentParser(description="TigoAI terminal sohbeti")
     ap.add_argument("--model", help="models/ icindeki ad (bos: en yeni sohbet modeli)")
     ap.add_argument("--sicaklik", type=float, default=0.7)
@@ -102,16 +321,17 @@ def main(argv: list[str] | None = None, engine: ChatEngine | None = None,
     temp = args.sicaklik
     info = next(m for m in models if m["ad"] == name)
     print(f"{st.bold('TigoAI')}  {st.dim(describe(info) + '  ' + ('GPU' if eng.device == 'cuda' else 'CPU'))}")
-    print(st.dim("Komutlar için /yardim. Cevap yazılırken Ctrl+C durdurur."))
+    print(st.dim("Komutlar için / yaz. Cevap yazılırken Ctrl+C durdurur."))
+    read = read or make_reader(eng, lambda: name, st)
     history: list[dict] = []
 
     def note(text: str) -> None:
         print(st.dim(f"  {text}"))
 
     while True:
-        print("\n" + st.accent("›") + " ", end="", flush=True)
+        print()
         try:
-            text = read("").strip()
+            text = read("› ").strip()
         except (EOFError, KeyboardInterrupt):
             print()
             break
@@ -121,7 +341,10 @@ def main(argv: list[str] | None = None, engine: ChatEngine | None = None,
         if cmd == "/cik":
             break
         if cmd == "/yardim":
-            print("\n".join(f"  {k:<15}{st.dim(v)}" for k, v in HELP))
+            rows = [(c, d) for c, d, _ in COMMANDS] + [("/model 2", "Modeli numarayla seç"),
+                                                       ("Ctrl+C", "Yazılan cevabı durdurur")]
+            print("\n".join(f"  {k:<12}{st.dim(v)}" for k, v in rows))
+            note("Boş satırda / yazınca menü açılır.")
             continue
         if cmd == "/yeni":
             history = []
@@ -147,7 +370,7 @@ def main(argv: list[str] | None = None, engine: ChatEngine | None = None,
                 note("Örnek: /sicaklik 0.8")
             continue
         if cmd.startswith("/"):
-            note("Bilinmeyen komut. /yardim yaz.")
+            note("Bilinmeyen komut. / yazıp listeden seç.")
             continue
         if not text:
             continue

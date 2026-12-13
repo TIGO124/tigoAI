@@ -49,6 +49,54 @@ def test_terminal_chat_without_models(tmp_path, capsys):
     assert "Henüz eğitilmiş model yok" in capsys.readouterr().out
 
 
+MENU_MODELS = [{"ad": "a-sohbet", "sohbet": True, "parametre_M": 26.7}, {"ad": "b", "sohbet": False, "parametre_M": 26.7}]
+
+
+@pytest.fixture
+def menu_session():
+    from prompt_toolkit.application import create_app_session
+    from prompt_toolkit.input import create_pipe_input
+    from prompt_toolkit.output import DummyOutput
+
+    with create_pipe_input() as inp, create_app_session(input=inp, output=DummyOutput()):
+        yield inp
+
+
+@pytest.mark.parametrize("keys, line", [
+    ("merhaba\r", "merhaba"),
+    ("1/2\r", "1/2"),  # '/' satir ortasinda menu acmaz
+    ("/yen\r", "/yeni"),  # arama + Enter calistirir
+    ("/\x1b[B\x1b[B\x1b[B\r", "/yardim"),  # oklarla secim
+    ("/sıc 0.8\r", "/sicaklik 0.8"),  # bosluk komutu satira yazar, deger elle yazilir
+    ("/mo\r\x1b[B\r", "/model b"),  # /model model listesini acar
+    ("/zzz\r\x7f\x7f\x7f\x7fselam\r", "selam"),  # sonuc yok; bos aramada geri silme menuyu kapatir
+])
+def test_menu_prompt_keys(menu_session, keys, line):
+    from tigoai.chat_cli import MenuPrompt
+
+    menu_session.send_text(keys)
+    assert MenuPrompt(lambda: MENU_MODELS, lambda: "a-sohbet").run() == line
+
+
+def test_menu_prompt_mouse(menu_session):
+    from prompt_toolkit.data_structures import Point
+    from prompt_toolkit.mouse_events import MouseButton, MouseEvent, MouseEventType
+
+    from tigoai.chat_cli import MenuPrompt
+
+    menu, done = MenuPrompt(lambda: MENU_MODELS, lambda: "a-sohbet"), []
+    menu.app.exit = lambda result=None, **kw: done.append(result)
+    event = lambda kind: MouseEvent(Point(0, 0), kind, MouseButton.LEFT, frozenset())
+    menu.open("komut")
+    assert sum(len(f) == 3 for f in menu._menu()) == 3 * len(menu.matches())  # her satir tiklanabilir
+    menu._click(0)(event(MouseEventType.SCROLL_DOWN))
+    assert menu.index == 1
+    menu._click(1)(event(MouseEventType.MOUSE_UP))  # /model
+    assert menu.mode == "model" and "seçili" in menu.matches()[0][1]
+    menu._click(1)(event(MouseEventType.MOUSE_UP))
+    assert done == ["/model b"] and menu.buf.text == "/model b"
+
+
 def events(resp):
     return [json.loads(line[6:]) for line in resp.iter_lines() if line.startswith("data: ")]
 

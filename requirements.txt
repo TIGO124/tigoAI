@@ -6,4 +6,5 @@ pyarrow
 fastapi
 uvicorn
 httpx
+prompt_toolkit>=3.0.40
 pytest
