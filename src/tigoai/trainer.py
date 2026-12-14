@@ -318,7 +318,7 @@ class Trainer:
                     now = time.time()
                     tps = (self.tokens - log_tokens) / max(1e-6, now - t_log)
                     t_log, log_tokens = now, self.tokens
-                    left = (rc.total_steps - self.step) * rc.step_tokens / max(tps, 1)
+                    left = self._eta_seconds(tps)
                     self._log_line(
                         f"adim {self.step}/{rc.total_steps} | loss {loss:.4f} | gnorm {gnorm:.2f} | "
                         f"{tps / 1000:.1f}k tok/sn | %{100 * self.step / rc.total_steps:.1f} | kalan ~{fmt_duration(left)}"
@@ -352,12 +352,16 @@ class Trainer:
         self._write_summary(reason, start_step, start_tokens, time.time() - t_session)
         return reason
 
+    def _eta_seconds(self, fallback_tps: float) -> float:
+        """Kalan egitim suresi, tum kosunun ortalama hiziyla. Anlik ya da tek oturumun hizi yaniltir
+        (derleme, acik oyun). Adim satiri ve gece ozeti bunu kullanir, ikisi ayni sureyi gosterir."""
+        tps = self.tokens / self.train_seconds if self.train_seconds > 0 else fallback_tps
+        return (self.rc.total_steps - self.step) * self.rc.step_tokens / max(tps, 1)
+
     def _write_summary(self, reason: str, start_step: int, start_tokens: int, seconds: float) -> None:
         rc = self.rc
         done = self.tokens - start_tokens
-        # Kalan sure tum kosunun ortalama egitim hiziyla: tek oturumun hizi (derleme, acik oyun) yaniltir.
-        tps = self.tokens / self.train_seconds if self.train_seconds > 0 else done / max(1.0, seconds)
-        left_s = (rc.total_steps - self.step) * rc.step_tokens / max(tps, 1)
+        left_s = self._eta_seconds(done / max(1.0, seconds))
         ev = ", ".join(f"{k}={v:.4f}" for k, v in self.last_eval.items()) or "-"
         line = (
             f"{datetime.now():%Y-%m-%d %H:%M} | {rc.run} | {reason} | bu oturum {self.step - start_step} adim, "

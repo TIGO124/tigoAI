@@ -147,6 +147,18 @@ def test_summary_eta_uses_run_average_speed(tmp_path):
     assert [line.rsplit("kalan ~", 1)[1] for line in lines] == ["0sa 06dk GPU", "1sa 02dk GPU"]
 
 
+def test_step_eta_matches_summary(tmp_path, monkeypatch):
+    stop = tmp_path / "logs" / "DUR"
+    tr = make_trainer(tmp_path, run_cfg("eta-adim", 4), RandomData(stop_file=stop, stop_after_step=1))
+    tr.train_seconds = 120.0  # onceki oturumlar yavas: ortalama ~1 token/sn, bu oturumun anlik hizi binlerce
+    lines = []
+    monkeypatch.setattr(tr, "_log_line", lines.append)
+    assert tr.run() == "durdu" and tr.step == 2
+    etas = [line.rsplit("kalan ~", 1)[1] for line in lines if line.startswith("adim ")]
+    assert etas == ["0sa 06dk", "0sa 02dk"]  # anlik hizla ikisi de "0sa 00dk" olurdu
+    assert lines[-1].endswith("kalan ~0sa 02dk GPU")  # ozet son adim satiriyla ayni
+
+
 def test_job_grows_data_only_after_prep_finished(monkeypatch):
     from tigoai import data_prep, jobs
 
