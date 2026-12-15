@@ -13,6 +13,7 @@ PRETRAIN_DIR = DATA_DIR / "pretrain"
 SFT_DIR = DATA_DIR / "sft"
 RAW_DIR = DATA_DIR / "raw"
 TOKENIZER_PATH = DATA_DIR / "tokenizer.json"
+LEXICON_PATH = DATA_DIR / "sozluk.tsv"  # Turkce karakter onarici icin kelime bicimleri
 CKPT_DIR = ROOT / "checkpoints"
 LOG_DIR = ROOT / "logs"
 MODEL_DIR = ROOT / "models"

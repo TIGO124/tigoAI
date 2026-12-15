@@ -107,7 +107,7 @@ button, select, textarea, input { font: inherit; color: inherit; }
 .empty p { margin-top: var(--space-xs); max-width: 52ch; color: var(--color-muted); }
 .note { font-size: var(--text-sm); color: var(--color-muted); }
 
-/* one field, one action beside it */
+/* one field, its actions beside it */
 .composer { width: 100%; max-width: var(--col); margin-inline: auto; display: flex; align-items: flex-end; gap: var(--space-xs);
             padding: var(--space-xs) var(--space-md) var(--space-md); }
 .composer textarea { flex: 1; min-width: 0; min-height: 40px; max-height: 200px; resize: none; padding: var(--space-xs) var(--space-md);
@@ -172,6 +172,7 @@ button, select, textarea, input { font: inherit; color: inherit; }
 <form class="composer" id="composer">
   <label for="input" class="visually-hidden">Mesaj</label>
   <textarea id="input" name="mesaj" rows="1" placeholder="Bir şey yaz" autocomplete="off" autofocus></textarea>
+  <button type="button" class="btn quiet" id="fixBtn" hidden>Düzelt</button>
   <button type="submit" class="btn" id="send">Gönder</button>
 </form>
 <script>
@@ -181,7 +182,8 @@ const read = (k, d) => { try { return JSON.parse(localStorage.getItem(k)) ?? d; 
 let convs = read(KEY.convs, []);
 let curId = localStorage.getItem(KEY.cur) || null;
 let settings = { sicaklik: 0.7, top_p: 0.9, tekrar_cezasi: 1.1, max_token: 300, ...read(KEY.set, {}) };
-let models = [], device = "", status = "yukleniyor", controller = null;
+let models = [], device = "", status = "yukleniyor", controller = null, fixReady = false, fixing = false;
+const FIX_TIP = "Türkçe harfleri geri koy: cok guzel → çok güzel. Ctrl+Z eski metne döner.";
 
 const fmt = (n, d = 1) => Number(n).toLocaleString("tr-TR", { minimumFractionDigits: d === 2 ? 2 : 0, maximumFractionDigits: d });
 const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls;
@@ -198,8 +200,8 @@ async function loadModels() {
     const res = await fetch("/api/modeller");
     if (!res.ok) throw new Error(res.statusText);
     const d = await res.json();
-    models = d.modeller; device = d.cihaz; status = "hazir";
-  } catch { models = []; status = "hata"; }
+    models = d.modeller; device = d.cihaz; fixReady = !!d.duzelt; status = "hazir";
+  } catch { models = []; fixReady = false; status = "hata"; }
   $("#model").replaceChildren(...models.map((m) =>
     new Option(`${m.ad} (${fmt(m.parametre_M)}M${m.sohbet ? "" : ", ham"})`, m.ad)));
   const saved = localStorage.getItem(KEY.model);
@@ -275,6 +277,8 @@ function render() {
   send.classList.toggle("quiet", busy);
   send.disabled = !busy && !models.length;
   $("#input").disabled = !models.length;
+  $("#fixBtn").hidden = !fixReady;
+  $("#fixBtn").disabled = fixing;
   $("#device").textContent = device ? `Çalıştığı yer: ${device === "cuda" ? "ekran kartı" : "işlemci"}` : "";
 }
 
@@ -324,6 +328,28 @@ async function send(text) {
   }
 }
 
+async function fixText() {
+  const t = $("#input"), b = $("#fixBtn"), text = t.value;
+  if (!text.trim() || fixing) return;
+  const fail = (msg) => { b.textContent = "Düzeltilemedi"; b.title = msg;
+    setTimeout(() => { b.textContent = "Düzelt"; b.title = FIX_TIP; }, 4000); };
+  if (text.length > 3000) { fail("En fazla 3000 karakter düzeltilir."); return; }
+  fixing = true; b.disabled = true; b.textContent = "Düzeltiliyor";
+  try {
+    const res = await fetch("/api/duzelt", { method: "POST", headers: { "Content-Type": "application/json" },
+                                             body: JSON.stringify({ metin: text }) });
+    const d = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(typeof d.detail === "string" ? d.detail : res.statusText);
+    b.textContent = "Düzelt";
+    if (t.value === text && d.sonuc !== text) {  // beklerken metin degismediyse yerine koy
+      t.focus(); t.select();
+      if (!document.execCommand("insertText", false, d.sonuc)) t.value = d.sonuc;  // geri alinabilir
+      autoGrow();
+    }
+  } catch (e) { fail(e.message); }
+  finally { fixing = false; b.disabled = false; }
+}
+
 function closePanels() {
   for (const p of document.querySelectorAll(".panel")) p.hidden = true;
   for (const b of document.querySelectorAll("[aria-controls]")) b.setAttribute("aria-expanded", "false");
@@ -341,6 +367,8 @@ const autoGrow = () => {
   t.style.overflowY = h > 200 ? "auto" : "hidden";
 };
 
+$("#fixBtn").title = FIX_TIP;
+$("#fixBtn").onclick = fixText;
 $("#histBtn").onclick = () => togglePanel("hist");
 $("#setBtn").onclick = () => togglePanel("settings");
 $("#newBtn").onclick = () => { if (controller) return; curId = null; save(); closePanels(); render(); $("#input").focus(); };

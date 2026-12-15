@@ -2,7 +2,7 @@
 
 Ornek: python -m tigoai.chat_cli --model mini-sohbet
 Bos satirda '/' yazinca komut menusu acilir: en ustte arama satiri, ok tuslari ya da fareyle secim.
-Komutlar elle de yazilir: /yeni, /model 2, /sicaklik 0.8, /yardim, /cik
+Komutlar elle de yazilir: /yeni, /model 2, /sicaklik 0.8, /duzelt metin, /yardim, /cik
 Cevap yazilirken Ctrl+C cevabi durdurur; bos satirda Ctrl+C cikar.
 """
 from __future__ import annotations
@@ -14,6 +14,7 @@ import sys
 from typing import Callable
 
 from .engine import ChatEngine
+from .restore import Restorer
 
 # (komut, aciklama, tur): 'calistir' hemen calisir, 'deger' satira yazilip deger bekler, 'model' model listesini acar
 COMMANDS = [
@@ -21,10 +22,11 @@ COMMANDS = [
     ("/model", "Modeli değiştir", "model"),
     ("/sicaklik", "Yaratıcılığı ayarla, 0,1 ile 1,5 arası", "deger"),
     ("/yardim", "Komutları göster", "calistir"),
+    ("/duzelt", "Türkçe harfleri geri koy: cok guzel → çok güzel", "deger"),
     ("/cik", "Çıkış", "calistir"),
 ]
 ALIASES = {"/": "/yardim", "/yardım": "/yardim", "/?": "/yardim", "/çık": "/cik", "/çik": "/cik", "/q": "/cik",
-           "/sıcaklık": "/sicaklik"}
+           "/sıcaklık": "/sicaklik", "/düzelt": "/duzelt"}
 HINT = "↑↓ seç  Enter onayla  Tab tamamla  Esc kapat"
 ACCENT = "#5ebab0"  # web arayuzundeki teal
 _FOLD = str.maketrans("ıİşŞçÇğĞöÖüÜ", "iissccggoouu")
@@ -302,7 +304,8 @@ def make_reader(eng: ChatEngine, current: Callable[[], str], st: Style) -> Calla
 
 
 def main(argv: list[str] | None = None, engine: ChatEngine | None = None,
-         read: Callable[[str], str] | None = None) -> None:
+         read: Callable[[str], str] | None = None, restorer=None) -> None:
+    """restorer: restore(metin) -> metin olan nesne; bos ise ilk /duzelt'te yuklenir."""
     ap = argparse.ArgumentParser(description="TigoAI terminal sohbeti")
     ap.add_argument("--model", help="models/ icindeki ad (bos: en yeni sohbet modeli)")
     ap.add_argument("--sicaklik", type=float, default=0.7)
@@ -324,6 +327,7 @@ def main(argv: list[str] | None = None, engine: ChatEngine | None = None,
     print(st.dim("Komutlar için / yaz. Cevap yazılırken Ctrl+C durdurur."))
     read = read or make_reader(eng, lambda: name, st)
     history: list[dict] = []
+    fixer = restorer
 
     def note(text: str) -> None:
         print(st.dim(f"  {text}"))
@@ -368,6 +372,19 @@ def main(argv: list[str] | None = None, engine: ChatEngine | None = None,
                 note(f"Sıcaklık: {num(temp)}")
             except ValueError:
                 note("Örnek: /sicaklik 0.8")
+            continue
+        if cmd == "/duzelt":
+            if not arg:
+                note("Örnek: /duzelt bugun hava cok guzel")
+                continue
+            if fixer is None:
+                note("Düzeltici yükleniyor, ilk sefer birkaç saniye sürer.")
+                try:
+                    fixer = Restorer(tokenizer=eng.tokenizer_path, model_dir=eng.model_dir, device=eng.device)
+                except FileNotFoundError as e:
+                    note(str(e))
+                    continue
+            print(fixer.restore(arg))
             continue
         if cmd.startswith("/"):
             note("Bilinmeyen komut. / yazıp listeden seç.")

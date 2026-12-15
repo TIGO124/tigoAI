@@ -18,7 +18,9 @@ from fastapi import FastAPI, HTTPException
 from fastapi.responses import FileResponse, StreamingResponse
 from pydantic import BaseModel, Field
 
+from . import paths
 from .engine import ChatEngine
+from .restore import Restorer
 
 WEB = Path(__file__).parent / "web"
 
@@ -37,9 +39,25 @@ class ChatIn(BaseModel):
     max_token: int = Field(300, ge=8, le=1000)
 
 
-def create_app(engine: ChatEngine | None = None) -> FastAPI:
+class FixIn(BaseModel):
+    metin: str = Field(min_length=1, max_length=3000)
+
+
+def create_app(engine: ChatEngine | None = None, restorer=None, restorer_model: str | None = None) -> FastAPI:
+    """restorer: restore(metin) -> metin olan nesne; bos ise ilk /api/duzelt isteginde yuklenir.
+    restorer_model: duzelticinin models/ adi (bos: en buyuk ham model)."""
     app = FastAPI(title="TigoAI")
     app.state.engine = engine or ChatEngine()
+    app.state.restorer = restorer
+    load_lock = threading.Lock()
+
+    def get_restorer():
+        with load_lock:  # ayni anda gelen iki istek modeli iki kez yuklemesin
+            if app.state.restorer is None:
+                eng: ChatEngine = app.state.engine
+                app.state.restorer = Restorer(restorer_model, tokenizer=eng.tokenizer_path,
+                                              model_dir=eng.model_dir, device=eng.device)
+            return app.state.restorer
 
     @app.get("/")
     def index():
@@ -48,7 +66,18 @@ def create_app(engine: ChatEngine | None = None) -> FastAPI:
     @app.get("/api/modeller")
     def modeller():
         eng: ChatEngine = app.state.engine
-        return {"modeller": eng.list_models(), "cihaz": eng.device}
+        models = eng.list_models()
+        ready = app.state.restorer is not None or (paths.LEXICON_PATH.exists() and bool(models))
+        return {"modeller": models, "cihaz": eng.device, "duzelt": ready}
+
+    @app.post("/api/duzelt")
+    def duzelt(req: FixIn):
+        t0 = time.time()
+        try:
+            fixer = get_restorer()
+        except FileNotFoundError as e:
+            raise HTTPException(503, str(e)) from None
+        return {"sonuc": fixer.restore(req.metin), "sure": round(time.time() - t0, 2)}
 
     @app.post("/api/sohbet")
     async def sohbet(req: ChatIn):
@@ -106,13 +135,14 @@ def main(argv: list[str] | None = None) -> None:
     ap = argparse.ArgumentParser(description="TigoAI sohbet sunucusu")
     ap.add_argument("--port", type=int, default=7510)
     ap.add_argument("--ac", action="store_true", help="tarayiciyi ac")
+    ap.add_argument("--duzeltici", help="duzeltici model adi (bos: en buyuk ham model; 4 GB VDS'de 'mini' az RAM ister)")
     args = ap.parse_args(argv)
     port = free_port(args.port)
     url = f"http://127.0.0.1:{port}"
     print(f"TigoAI sohbet: {url}  (kapatmak icin bu pencerede Ctrl+C)", flush=True)
     if args.ac:
         threading.Timer(1.5, webbrowser.open, args=(url,)).start()
-    uvicorn.run(create_app(), host="127.0.0.1", port=port, log_level="warning")
+    uvicorn.run(create_app(restorer_model=args.duzeltici), host="127.0.0.1", port=port, log_level="warning")
 
 
 if __name__ == "__main__":

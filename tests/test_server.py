@@ -42,6 +42,39 @@ def test_terminal_chat(engine, capsys, monkeypatch):
     assert "Sıcaklık: 0,9" in out and "Bilinmeyen komut" in out and "Yeni sohbet." in out
 
 
+class FakeFixer:
+    def restore(self, text):
+        return text.replace("cok", "çok")
+
+
+def test_terminal_fix(engine, capsys):
+    from tigoai import chat_cli
+
+    inputs = iter(["/düzelt cok  iyi", "/duzelt", "/cik"])
+    chat_cli.main([], engine=engine, read=lambda prompt: next(inputs), restorer=FakeFixer())
+    out = capsys.readouterr().out
+    assert "çok  iyi" in out and "Örnek: /duzelt" in out
+
+
+def test_fix_endpoint(engine):
+    c = TestClient(create_app(engine, restorer=FakeFixer()))
+    assert c.get("/api/modeller").json()["duzelt"] is True
+    r = c.post("/api/duzelt", json={"metin": "cok iyi"})
+    assert r.status_code == 200 and r.json()["sonuc"] == "çok iyi" and r.json()["sure"] >= 0
+    assert c.post("/api/duzelt", json={"metin": ""}).status_code == 422
+    assert c.post("/api/duzelt", json={"metin": "a" * 3001}).status_code == 422
+
+
+def test_fix_without_lexicon(engine, monkeypatch, tmp_path):
+    from tigoai import paths
+
+    monkeypatch.setattr(paths, "LEXICON_PATH", tmp_path / "yok.tsv")
+    c = TestClient(create_app(engine))
+    assert c.get("/api/modeller").json()["duzelt"] is False
+    r = c.post("/api/duzelt", json={"metin": "cok iyi"})
+    assert r.status_code == 503 and "restore sozluk" in r.json()["detail"]
+
+
 def test_terminal_chat_without_models(tmp_path, capsys):
     from tigoai import chat_cli
 
