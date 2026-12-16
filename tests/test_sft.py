@@ -1,9 +1,12 @@
+import random
+
 import numpy as np
 import pytest
 
 from tigoai.dataset import PretrainData
 from tigoai.sft import REPLAY_BLOCK, REPLAY_ROWS, SFTData, pack, tokenize_convs
-from tigoai.sft_data import looks_folded, normalize, reject_reason
+from tigoai.sft_data import (apply_misspell, apply_spacing, corrupt, duzelt_pairs, is_prose, looks_folded, normalize,
+                             reject_reason, sentences, strip_punct, tr_lower)
 from tigoai.tokenizer import TigoTokenizer, train_tokenizer
 
 CORPUS = ["Merhaba, nasılsın? İyiyim, teşekkürler. Bugün hava güzel.", "Türkiye'nin başkenti Ankara'dır."] * 50
@@ -65,3 +68,48 @@ def test_sft_filters():
     folded = "Sirketin disariya karsi nasil gorundugunu duzenleyen bir yol haritasidir. " * 5
     assert looks_folded(folded)
     assert not looks_folded("Şirketin dışarıya karşı nasıl göründüğünü düzenleyen bir yol haritasıdır. " * 5)
+
+
+class Fixed(random.Random):
+    """random() hep ayni degeri verir: 0.0 her kurali tutturur, 0.99 hicbirini."""
+
+    def __init__(self, value: float):
+        super().__init__(0)
+        self.value = value
+
+    def random(self):
+        return self.value
+
+
+def test_duzelt_rules():
+    rng = Fixed(0.0)
+    assert (apply_misspell("Herkes yalnız değil, bir şey biliyor ya da hiçbirini bilmiyor.", rng)
+            == "Herkez yanlız değil, birşey biliyor yada hiç birini bilmiyor.")
+    assert (apply_spacing("Ben de geldim; evdeki kitap okulda kaldı mı?", rng, {"okul"})
+            == "Bende geldim; evde ki kitap okul da kaldımı?")
+    assert apply_spacing("Kanada'nın başkenti Ottawa'dır.", rng, {"kana"}) == "Kanada'nın başkenti Ottawa'dır."
+    assert tr_lower("IŞIK İzmir'de") == "ışık izmir'de"
+    assert strip_punct("Yarış 18,70 ile bitti. Sonra (Q) yazıldı!") == "Yarış 18,70 ile bitti Sonra Q yazıldı"
+    assert corrupt("Türkiye'nin başkenti Ankara'dır.", rng) == ("turkiyenin baskenti ankaradir", True, True)
+    assert corrupt("Şehir çok güzel.", Fixed(0.99)) == ("Sehir cok guzel.", True, False)  # kural tutmazsa katla
+
+
+def test_duzelt_text_selection():
+    assert sentences("M.Ö. 300 yılında kuruldu. Daniel C. Brandenstein komutandı. 2. Dünya Savaşı'nda yıkıldı.") == [
+        "M.Ö. 300 yılında kuruldu.", "Daniel C. Brandenstein komutandı.", "2. Dünya Savaşı'nda yıkıldı."]
+    assert is_prose("Türkiye'nin başkenti Ankara'dır ve şehir çok güzeldir.")
+    for bad in ("## Etkinlikler ve düzenlenen törenler.", "- Ryazan demiryolu hattı burada yer alır.",
+                "| Komutan | Daniel C. Brandenstein ikinci uçuş |", "Haftanın etkinlikleri[5] her yıl düzenlenir.",
+                "Ayrıntılar https://ornek.org adresinde verilir.", "Bu cümlede hata var , çünkü boşluk yanlış."):
+        assert not is_prose(bad), bad
+
+
+def test_duzelt_pairs(tok, tmp_path):
+    a, b = "Türkiye'nin başkenti Ankara'dır ve şehir çok güzeldir.", "Herkes bu şehri bir şekilde bilir."
+    doc = f"# Başlık\n{a} {b}\n- Liste öğesi cümle gibi görünse de alınmaz.\n| tablo | hücre |\n"
+    np.array(([tok.bos_id] + tok.encode(doc)) * 20 + [tok.bos_id], dtype=np.uint16).tofile(tmp_path / "wiki.bin")
+    convs = duzelt_pairs(n=50, bin_path=tmp_path / "wiki.bin", tok=tok, lexset=frozenset())
+    assert 1 <= len(convs) <= 3  # ayni parca iki kez alinmaz
+    for c in convs:
+        assert c[1]["content"] in (a, b, f"{a} {b}")
+        assert "zelt" in c[0]["content"].lower() and reject_reason(c) is None

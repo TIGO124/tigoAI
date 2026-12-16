@@ -1,4 +1,5 @@
 """Sohbet (SFT) verisi: acik Turkce setleri indir -> ortak formata cevir -> filtrele.
+Ustune "duzelt" gorevi: egitim Vikipedi'sinden kurallarla bozulmus metin -> ozgun metin.
 
 Cikti: data/sft/train.jsonl, data/sft/val.jsonl  ({"messages": [...], "kaynak": ...})
 Komut: python -m tigoai.sft_data
@@ -13,10 +14,12 @@ import re
 from collections import Counter
 from pathlib import Path
 
+import numpy as np
 import pyarrow.parquet as pq
 from huggingface_hub import hf_hub_download
 
 from . import paths
+from .restore import fold
 
 RAW = paths.SFT_DIR / "raw"
 ATLAS_MAX = 100_000
@@ -32,6 +35,7 @@ SOURCES = {
     "wikirag": ("Metin/WikiRAG-TR", "data/train.csv", "Apache-2.0", "Vikipedi baglamli soru-cevap"),
     "atlas": ("AlicanKiraz0/Turkce-Atlas-Instruct", "train.chat.jsonl", "MIT", "sentetik"),
     "talimat": ("SoAp9035/turkish_instructions", "turkish_instructions.json", "Apache-2.0", "talimat-cevap"),
+    "duzelt": ("HuggingFaceFW/finewiki", "wiki.bin", "CC BY-SA 4.0", "Vikipedi metni kurallarla bozuldu, cevap ozgun metin"),
 }
 
 # Kendini baska bir yapay zeka/sirket olarak tanitan ornekler atilir.
@@ -62,6 +66,9 @@ def pair(user: str, assistant: str) -> list[dict]:
 
 
 def load_source(name: str):
+    if name == "duzelt":
+        yield from duzelt_pairs()
+        return
     p = path_of(name)
     if name == "aya":
         for r in pq.read_table(p, columns=["inputs", "targets", "language"]).to_pylist():
@@ -132,6 +139,213 @@ def load_identity() -> list[list[dict]]:
         msgs = normalize(r["messages"]) if "messages" in r else normalize(pair(r["soru"], r["cevap"]))
         if msgs:
             convs.append(msgs)
+    return convs
+
+
+# --------------------------------------------------------------------- duzelt gorevi
+# Kullanici bozuk yazilmis bir metin verir ("Düzelt: ..."), asistan ozgun metni yazar. Ozgun metin egitim
+# Vikipedi'sinden (wiki.bin) gelir, bozma kurallarla yapilir. val.bin (onarici olcumu) hic okunmaz.
+DUZELT_COUNT = 12_000
+DUZELT_SEED = 7
+DUZELT_SAME = 0.05  # dogru metin aynen geri gelir: model gereksiz duzeltme yapmamayi da ogrenir
+LEX_MIN = 100  # "okulda -> okul da" ayirmasinda kok sozlukte en az bu kadar gecmeli
+WINDOW = 8192  # wiki.bin'den bir seferde okunan token
+TEMPLATES = ("Düzelt: {}",) * 8 + ("Düzelt:\n{}",) * 2 + (
+    "Bu metni düzelt: {}", "Şunu düzelt: {}", "Yazım hatalarını düzelt: {}", "Türkçe karakterleri ve yazımı düzelt:\n{}")
+
+# (dogru, sik yapilan yanlis). Dogru bicimle baslayan cekimli kelimeler de bozulur (herkesin -> herkezin).
+MISSPELL = (
+    ("herkes", "herkez"), ("yalnız", "yanlız"), ("yanlış", "yalnış"), ("bir şey", "birşey"), ("her şey", "herşey"),
+    ("hiçbir", "hiç bir"), ("birkaç", "bir kaç"), ("birçok", "bir çok"), ("birçoğ", "bir çoğ"), ("pek çok", "pekçok"),
+    ("herhangi", "her hangi"), ("birbir", "bir bir"), ("her bir", "herbir"), ("birtakım", "bir takım"),
+    ("yüzyıl", "yüz yıl"), ("her zaman", "herzaman"), ("hoş geldin", "hoşgeldin"), ("hoşça kal", "hoşçakal"),
+    ("orijinal", "orjinal"), ("şoför", "şöför"), ("antrenman", "antreman"), ("antrenör", "antranör"),
+    ("sürpriz", "süpriz"), ("tıraş", "traş"), ("kılavuz", "klavuz"), ("laboratuvar", "labaratuvar"),
+    ("unvan", "ünvan"), ("eczane", "eczahane"), ("aşçı", "ahçı"), ("egzoz", "egzos"), ("entelektüel", "entellektüel"),
+    ("eşofman", "eşortman"), ("doküman", "döküman"), ("pantolon", "pantalon"), ("çikolata", "çukulata"),
+    ("tasarruf", "tasaruf"), ("dinozor", "dinazor"), ("psikolo", "pisikolo"), ("motosiklet", "motorsiklet"),
+    ("şarj", "şarz"), ("kurdele", "kurdela"),
+)
+# Sadece tam kelime olarak bozulanlar (makineler -> makinaler degil, makinalar).
+MISSPELL_WORD = (
+    ("ya da", "yada"), ("veya", "ve ya"), ("tabii", "tabi"), ("maalesef", "malesef"), ("hakikaten", "hakkaten"),
+    ("çünkü", "çünki"), ("art arda", "ard arda"), ("birdenbire", "birden bire"), ("bir an önce", "biran önce"),
+    ("makine", "makina"), ("makineler", "makinalar"), ("makinesi", "makinası"), ("makinenin", "makinanın"),
+)
+
+TR_LETTERS = frozenset("çÇğĞıİöÖşŞüÜ")
+ALLOWED = frozenset(map(chr, range(32, 127))) | TR_LETTERS | frozenset("âÂîÎûÛ’‘“”–—…«»")
+# Baslik, liste, tablo, kaynak isareti, adres ve bosluk hatasi olan satirlar duz yazi sayilmaz.
+BAD_PROSE = re.compile(r"^(?:[#>|*•-]|\d+[.)] )|[\[\]{}|<>=@#_\\/~^`*]|https?:|www\.|\(\s|\s[,.;:!?)]|\.\.")
+SENT_SPLIT = re.compile(r"(?<=[.!?])\s+(?=[\"“(0-9A-ZÇĞİÖŞÜ])")
+NO_SPLIT = re.compile(r"(?:^|[\s(])(?:\d+|[A-ZÇĞİÖŞÜ](?:\.[A-ZÇĞİÖŞÜ])?|Dr|Prof|Doç|Yrd|Av|St|Sn|No|vb|vs|bkz|yy|"
+                      r"Org|Gen|Alb|Mr|Jr|Ltd|örn)\.$")  # "2. Dünya", "M.Ö.", "C. Brandenstein": cumle bitmez
+CONJ = re.compile(r"(?<=[^\W\d_]) (de|da|ki)(?!\w)")  # baglac: ben de -> bende
+QUESTION = re.compile(r"(?<=[^\W\d_]) (m[iıuü](?:y[iıuü]m|s[iıuü]n[iıuü]z|s[iıuü]n|y[iıuü]z|yd[iıuü]|ym[iıuü]ş|"
+                      r"d[iıuü]r)?)(?!\w)")  # soru eki: geliyor musun -> geliyormusun
+LOCATIVE = re.compile(r"(?<![\w'’])([^\W\d_]{3,})(de|da)(?![\w'’])")  # bulunma eki: okulda -> okul da
+KI_SUFFIX = re.compile(r"(?<=[^\W\d_'’](?:de|da|te|ta))ki(?!\w)")  # ilgi eki: evdeki -> evde ki
+PUNCT = re.compile(r"[;:!?…\"“”«»()]|[.,](?!\d)|(?<!\d)[.,]")  # 18,70 ve 73.600 gibi sayilar kalir
+DASH = re.compile(r"\s[–—-]\s")
+SPAN_BAD = re.compile(r"[.!?] [a-zçğıöşü]|[a-zçğıöşü][A-ZÇĞİÖŞÜ]")  # kucuk harfle cumle, yapisik kelime
+
+
+def tr_upper(ch: str) -> str:
+    return {"i": "İ", "ı": "I"}.get(ch, ch.upper())
+
+
+def tr_lower(text: str) -> str:
+    return text.replace("I", "ı").replace("İ", "i").lower()
+
+
+def _rule(right: str, wrong: str, whole: bool) -> tuple[re.Pattern, str]:
+    head = f"[{right[0]}{tr_upper(right[0])}]"
+    return re.compile(rf"(?<!\w){head}{re.escape(right[1:])}" + (r"(?!\w)" if whole else "")), wrong
+
+
+MISSPELL_RULES = [_rule(r, w, False) for r, w in MISSPELL] + [_rule(r, w, True) for r, w in MISSPELL_WORD]
+
+
+def apply_misspell(text: str, rng: random.Random, p: float = 0.8) -> str:
+    for pat, wrong in MISSPELL_RULES:
+        text = pat.sub(lambda m, w=wrong: (tr_upper(w[0]) + w[1:] if m.group()[0].isupper() else w)
+                       if rng.random() < p else m.group(), text)
+    return text
+
+
+def apply_spacing(text: str, rng: random.Random, lexset: frozenset | set, p: float = 0.6) -> str:
+    """de/da/ki/mi yanlis ayrilir ya da birlestirilir. Once baglaclar birlesir, sonra ekler ayrilir."""
+    text = CONJ.sub(lambda m: m.group(1) if rng.random() < p else m.group(), text)
+    text = QUESTION.sub(lambda m: m.group(1) if rng.random() < p else m.group(), text)
+    budget = [1]  # metin basina en fazla bir "okul da": yoksa "yilin da" gibi sik kaliplar baskin olur
+
+    def split(m: re.Match) -> str:
+        if budget[0] and tr_lower(m.group(1)) in lexset and rng.random() < p:
+            budget[0] -= 1
+            return f"{m.group(1)} {m.group(2)}"
+        return m.group()
+
+    text = LOCATIVE.sub(split, text)
+    return KI_SUFFIX.sub(lambda m: " ki" if rng.random() < p else "ki", text)
+
+
+def strip_punct(text: str) -> str:
+    return PUNCT.sub("", DASH.sub(" ", text))
+
+
+def corrupt(text: str, rng: random.Random, lexset: frozenset | set = frozenset()) -> tuple[str, bool, bool]:
+    """(bozuk metin, Turkce harfler silindi mi, kucuk harfe cevrildi mi). Bozuk metin ozgunden hep farkli."""
+    out = text
+    if rng.random() < 0.6:
+        out = apply_misspell(out, rng)
+    if rng.random() < 0.6:
+        out = apply_spacing(out, rng, lexset)
+    lowered = rng.random() < 0.35
+    if lowered:
+        out = tr_lower(out)  # once kucult: I -> ı, sonra katlaninca i
+    r = rng.random()
+    folded = r < 0.55
+    if r < 0.45:
+        out = fold(out)
+    elif folded:  # telefonda yarim yamalak: kelimelerin yarisi
+        out = " ".join(fold(w) if rng.random() < 0.5 else w for w in out.split(" "))
+    if rng.random() < 0.25:
+        out = strip_punct(out)
+    if rng.random() < 0.35:
+        out = out.replace("'", "").replace("’", "")
+    out = " ".join(out.split())
+    if out == text:  # hicbir kural tutmadi
+        out, folded = fold(text), True
+    return out, folded, lowered
+
+
+def is_prose(line: str) -> bool:
+    return len(line) >= 30 and line[-1] in ".!?" and not BAD_PROSE.search(line) and all(c in ALLOWED for c in line)
+
+
+def is_span(s: str) -> bool:
+    return (30 <= len(s) <= 700 and (s[0].isupper() or s[0].isdigit()) and s[-1] in ".!?" and not SPAN_BAD.search(s)
+            and sum(c in TR_LETTERS for c in s) >= 2 and sum(c.isdigit() for c in s) <= len(s) // 10
+            and s.count("(") == s.count(")") and s.count('"') % 2 == 0 and s.count("“") == s.count("”"))
+
+
+def sentences(line: str) -> list[str]:
+    out: list[str] = []
+    for part in SENT_SPLIT.split(line):
+        if out and NO_SPLIT.search(out[-1]):
+            out[-1] += " " + part
+        else:
+            out.append(part)
+    return out
+
+
+def sample_span(arr: np.ndarray, tok, rng: random.Random) -> str | None:
+    """Rastgele bir maddenin duz yazi satirindan 1-4 cumlelik parca."""
+    s = rng.randrange(max(1, len(arr) - WINDOW))
+    w = np.asarray(arr[s : s + WINDOW])
+    starts = np.flatnonzero(w == tok.bos_id)
+    if not len(starts):
+        return None
+    lines = tok.decode(w[starts[0] + 1 : starts[1] if len(starts) > 1 else len(w)].tolist()).split("\n")
+    if len(starts) == 1:
+        lines = lines[:-1]  # pencerenin sonunda yarim kalan satir
+    prose = [x for x in (" ".join(line.split()) for line in lines) if is_prose(x)]
+    if not prose:
+        return None
+    sents = sentences(rng.choice(prose))
+    k = min(len(sents), rng.choices((1, 2, 3, 4), (4, 3, 2, 1))[0])
+    i = rng.randrange(len(sents) - k + 1)
+    span = " ".join(sents[i : i + k])
+    return span if is_span(span) else None
+
+
+def load_lexset(min_count: int = LEX_MIN) -> frozenset[str]:
+    """Sozlukte (en sik once sirali) en az min_count gecen bicimler, kucuk harfle."""
+    if not paths.LEXICON_PATH.exists():
+        return frozenset()
+    words = set()
+    with open(paths.LEXICON_PATH, encoding="utf-8") as f:
+        for line in f:
+            word, _, count = line.rstrip("\n").partition("\t")
+            if int(count) < min_count:
+                break
+            words.add(tr_lower(word))
+    return frozenset(words)
+
+
+def duzelt_pairs(n: int = DUZELT_COUNT, seed: int = DUZELT_SEED, bin_path: Path | None = None,
+                 tok=None, lexset: frozenset | set | None = None) -> list[list[dict]]:
+    from .tokenizer import TigoTokenizer
+
+    if bin_path is None:
+        from .train import committed_tokens
+
+        bin_path, n_tok = paths.PRETRAIN_DIR / "wiki.bin", committed_tokens().get("wiki.bin", 0)
+    else:
+        n_tok = bin_path.stat().st_size // 2
+    if n_tok <= 0:
+        print("duzelt: wiki.bin yok, atlandi", flush=True)
+        return []
+    tok = tok or TigoTokenizer(paths.TOKENIZER_PATH)
+    lexset = load_lexset() if lexset is None else lexset
+    arr = np.memmap(bin_path, dtype=np.uint16, mode="r", shape=(n_tok,))
+    rng = random.Random(seed)
+    convs: list[list[dict]] = []
+    seen: set[str] = set()
+    for _ in range(n * 20):
+        if len(convs) >= n:
+            break
+        text = sample_span(arr, tok, rng)
+        if text is None or text in seen:
+            continue
+        seen.add(text)
+        bad, folded, lowered = (text, False, False) if rng.random() < DUZELT_SAME else corrupt(text, rng, lexset)
+        tpl = rng.choice(TEMPLATES)
+        if folded and rng.random() < 0.6:
+            tpl = fold(tpl)
+        if lowered:
+            tpl = tr_lower(tpl)
+        convs.append(pair(tpl.format(bad), text))
     return convs
 
 
