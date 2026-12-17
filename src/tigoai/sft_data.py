@@ -1,5 +1,6 @@
 """Sohbet (SFT) verisi: acik Turkce setleri indir -> ortak formata cevir -> filtrele.
 Ustune "duzelt" gorevi: egitim Vikipedi'sinden kurallarla bozulmus metin -> ozgun metin.
+Istenmeden yapilan duzeltmeler atilir; sohbetlerin bir kisminda kullanici mesaji ozensiz yazilir (cevap ayni).
 
 Cikti: data/sft/train.jsonl, data/sft/val.jsonl  ({"messages": [...], "kaynak": ...})
 Komut: python -m tigoai.sft_data
@@ -7,6 +8,7 @@ Komut: python -m tigoai.sft_data
 from __future__ import annotations
 
 import csv
+import difflib
 import hashlib
 import json
 import random
@@ -46,6 +48,12 @@ BRAND = re.compile(
 )
 FOLD_SENSITIVE = re.compile(r"[ıİşŞğĞ]")
 LETTER = re.compile(r"[^\W\d_]")
+# Istenmeden duzeltme: kullanici hatali bir metin yaziyor, cevap onun duzeltilmis hali (atlas'ta ~7.600 satir).
+# Model bunlardan Turkce harfsiz soruyu cevaplamak yerine duzeltip geri yazmayi ogreniyordu.
+CORRECTION_ASK = re.compile(r"d[uü]zelt|yaz[ıi]m|imla|hatal|hatas|noktalama|dil ?bilgisi|yeniden yaz|gramer|cümleyi|"
+                            r"metni", re.IGNORECASE)
+CORRECTION_NOTE = re.compile(r"Düzeltmeler:|olarak düzeltilmiştir", re.IGNORECASE)
+ECHO_MIN = 0.95  # "kısaltma nedir?" -> "kısaltma EPA'dır." gibi soruyu tekrarlayan cevap 0.947, kalir
 
 
 def path_of(name: str) -> Path:
@@ -119,12 +127,33 @@ def looks_folded(text: str) -> bool:
     return letters >= 200 and len(FOLD_SENSITIVE.findall(text)) / letters < 0.015
 
 
+def letters_key(text: str) -> str:
+    return re.sub(r"[\W_]+", "", fold(tr_lower(text)))
+
+
+def is_echo(user: str, answer: str) -> bool:
+    """Cevap, kullanicinin yazdiginin neredeyse aynisi (Turkce harf, buyuk harf, noktalama, bosluk sayilmaz)."""
+    ku, ka = letters_key(user), letters_key(answer)
+    if not ku or not 0.7 * len(ku) <= len(ka) <= 1.3 * len(ku) + 10:
+        return False
+    sm = difflib.SequenceMatcher(None, ku[:600], ka[:600], autojunk=False)
+    return sm.quick_ratio() >= ECHO_MIN and sm.ratio() >= ECHO_MIN
+
+
+def unasked_correction(messages: list[dict]) -> bool:
+    return any(not CORRECTION_ASK.search(u["content"])
+               and (CORRECTION_NOTE.search(a["content"]) or is_echo(u["content"], a["content"]))
+               for u, a in zip(messages[::2], messages[1::2]))
+
+
 def reject_reason(messages: list[dict]) -> str | None:
     answers = [m["content"] for m in messages if m["role"] == "assistant"]
     if any(BRAND.search(a) for a in answers):
         return "kimlik"
     if any(looks_folded(a) for a in answers):
         return "bozuk_turkce"
+    if unasked_correction(messages):
+        return "duzeltme"
     if sum(len(m["content"]) for m in messages) > 20000:  # asil sinir sft.py'de token ile
         return "uzun"
     return None
@@ -349,6 +378,21 @@ def duzelt_pairs(n: int = DUZELT_COUNT, seed: int = DUZELT_SEED, bin_path: Path 
     return convs
 
 
+# --------------------------------------------------------------------- ozensiz kullanici
+TYPO_FRAC = 0.15  # sohbetlerin bu kadarinda kullanici mesajlari ozensiz yazilir, cevap aynen kalir
+TYPO_SKIP = frozenset({"duzelt", "wikirag"})  # duzelt girdisi zaten bozuk; wikirag'da uzun Vikipedi baglami var
+NOT_TYPABLE = re.compile(r"\n|```|[{}<>=\\]")  # cok satirli metin ya da kod: noktalama silmek anlami bozar
+
+
+def sloppy(messages: list[dict], rng: random.Random, lexset: frozenset | set = frozenset()) -> list[dict] | None:
+    """Kullanici mesajlari telefonda ozensiz yazilmis gibi bozulur (Turkce harfsiz, kucuk harf, yazim ve bosluk
+    hatasi; corrupt ile ayni kurallar), cevaplar aynen kalir: model boyle soruyu da cevaplamayi ogrenir."""
+    if any(m["role"] == "user" and NOT_TYPABLE.search(m["content"]) for m in messages):
+        return None
+    return [{"role": "user", "content": corrupt(m["content"], rng, lexset)[0]} if m["role"] == "user" else m
+            for m in messages]
+
+
 def build(seed: int = 1337) -> dict:
     rng = random.Random(seed)
     seen: set[str] = set()
@@ -381,10 +425,16 @@ def build(seed: int = 1337) -> dict:
     by_source["kimlik"] = identity * IDENTITY_REPEAT
     print(f"kimlik: {len(identity)} ornek x{IDENTITY_REPEAT}", flush=True)
 
+    typo_rng, lexset, typos = random.Random(seed + 1), load_lexset(), Counter()
     train, val = [], []
     for name, rows in by_source.items():
         for msgs in rows:
             rec = {"messages": msgs, "kaynak": name}
+            if name not in TYPO_SKIP and typo_rng.random() < TYPO_FRAC:
+                bad = sloppy(msgs, typo_rng, lexset)
+                if bad:
+                    rec = {"messages": bad, "kaynak": name, "ozensiz": True}
+                    typos[name] += 1
             (val if name != "kimlik" and rng.random() < VAL_FRAC else train).append(rec)
     rng.shuffle(train)
     paths.SFT_DIR.mkdir(parents=True, exist_ok=True)
@@ -392,11 +442,12 @@ def build(seed: int = 1337) -> dict:
         with open(paths.SFT_DIR / fname, "w", encoding="utf-8") as f:
             for rec in rows:
                 f.write(json.dumps(rec, ensure_ascii=False) + "\n")
-    summary = {"train": len(train), "val": len(val),
-               "kaynaklar": {k: len(v) for k, v in by_source.items()}, "atilan": dict(stats)}
+    summary = {"train": len(train), "val": len(val), "kaynaklar": {k: len(v) for k, v in by_source.items()},
+               "atilan": dict(stats), "ozensiz_kullanici": dict(typos)}
     (paths.SFT_DIR / "stats.json").write_text(json.dumps(summary, ensure_ascii=False, indent=1), encoding="utf-8")
     write_licenses(summary["kaynaklar"])
-    print(f"Toplam: egitim {len(train):,}, dogrulama {len(val):,} | atilan: {dict(stats)}", flush=True)
+    print(f"Toplam: egitim {len(train):,}, dogrulama {len(val):,} | atilan: {dict(stats)}"
+          f" | ozensiz kullanici: {sum(typos.values()):,}", flush=True)
     return summary
 
 

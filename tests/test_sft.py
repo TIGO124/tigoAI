@@ -6,7 +6,7 @@ import pytest
 from tigoai.dataset import PretrainData
 from tigoai.sft import REPLAY_BLOCK, REPLAY_ROWS, SFTData, pack, tokenize_convs
 from tigoai.sft_data import (apply_misspell, apply_spacing, corrupt, duzelt_pairs, is_prose, looks_folded, normalize,
-                             reject_reason, sentences, strip_punct, tr_lower)
+                             reject_reason, sentences, sloppy, strip_punct, tr_lower)
 from tigoai.tokenizer import TigoTokenizer, train_tokenizer
 
 CORPUS = ["Merhaba, nasılsın? İyiyim, teşekkürler. Bugün hava güzel.", "Türkiye'nin başkenti Ankara'dır."] * 50
@@ -70,6 +70,15 @@ def test_sft_filters():
     assert not looks_folded("Şirketin dışarıya karşı nasıl göründüğünü düzenleyen bir yol haritasıdır. " * 5)
 
 
+def test_unasked_corrections_are_dropped():
+    assert reject_reason(conv("Yarın Ankara ya gidecek misin!", "Yarın Ankara'ya gidecek misin?")) == "duzeltme"
+    note = "Kitap okumak bence çok keyifli. (Düzeltmeler: 'cok' → 'çok' olarak düzeltilmiştir.)"
+    assert reject_reason(conv("Kitap okumak bence cok keyifli.", note)) == "duzeltme"
+    assert reject_reason(conv("Merhaba", "Selam!") + conv("bende iyiyim", "Ben de iyiyim.")) == "duzeltme"
+    assert reject_reason(conv("Düzelt: yarin ankaraya gidecek misin", "Yarın Ankara'ya gidecek misin?")) is None
+    assert reject_reason(conv("Çevre koruma için kısaltma nedir?", "Çevre koruma için kısaltma EPA'dır.")) is None
+
+
 class Fixed(random.Random):
     """random() hep ayni degeri verir: 0.0 her kurali tutturur, 0.99 hicbirini."""
 
@@ -92,6 +101,14 @@ def test_duzelt_rules():
     assert strip_punct("Yarış 18,70 ile bitti. Sonra (Q) yazıldı!") == "Yarış 18,70 ile bitti Sonra Q yazıldı"
     assert corrupt("Türkiye'nin başkenti Ankara'dır.", rng) == ("turkiyenin baskenti ankaradir", True, True)
     assert corrupt("Şehir çok güzel.", Fixed(0.99)) == ("Sehir cok guzel.", True, False)  # kural tutmazsa katla
+
+
+def test_sloppy_user_turns_keep_answers():
+    msgs = conv("Türkiye'nin başkenti neresidir?", "Ankara'dır.")
+    out = sloppy(msgs, Fixed(0.0))
+    assert out == conv("turkiyenin baskenti neresidir", "Ankara'dır.")
+    assert msgs[0]["content"] == "Türkiye'nin başkenti neresidir?"  # ozgun sohbet degismez
+    assert sloppy(conv("Şu kodu açıkla:\nx = 1", "Bir atama."), Fixed(0.0)) is None
 
 
 def test_duzelt_text_selection():
