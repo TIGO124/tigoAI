@@ -1,8 +1,12 @@
+from types import SimpleNamespace
+
 import pytest
 import torch
 
+from tigoai import restore as restore_mod
 from tigoai.model import GPT, ModelConfig, save_model_file
-from tigoai.restore import Restorer, accent_variants, consistent, fold, load_lexicon, load_scorer, score
+from tigoai.restore import (ChatFixer, Restorer, accent_variants, aligned_hits, chunk_text, consistent, evaluate,
+                            fold, load_lexicon, load_scorer, loose_words, score)
 from tigoai.tokenizer import train_tokenizer
 
 TEXT = "Bugün hava çok güzel. Sınavdan önce çok sıkıldım, kitaplarımız masada. İstanbul'da akşam yürüyüşü."
@@ -84,3 +88,52 @@ def test_load_scorer_prefers_base_model_and_reads_checkpoints(restorer, tmp_path
 def test_missing_lexicon_message(tmp_path):
     with pytest.raises(FileNotFoundError, match="restore sozluk"):
         load_lexicon(tmp_path / "yok.tsv")
+
+
+def test_aligned_hits_survive_spacing_fix():
+    gold = "Ben de geldim bugün.".split()
+    assert aligned_hits(gold, "Bende geldim bugün.".split()) == [False, False, True, True]  # zip: hepsi yanlis
+    assert aligned_hits(gold, gold) == [True] * 4
+    assert loose_words("IŞIK, İzmir’de  ve -") == ["ışık", "izmir'de", "ve"]
+
+
+def test_chat_fixer_prompt_is_greedy_copy(restorer, monkeypatch):
+    tok, seen = restorer.tok, {}
+
+    def fake_generate(model, ids, max_new_tokens, stop_ids=None, **kw):
+        seen.update(ids=ids, stops=stop_ids, **kw)
+        yield from tok.encode("çok güzel")
+
+    monkeypatch.setattr(restore_mod, "generate", fake_generate)
+    fixer = ChatFixer(restorer.model, tokenizer=tok, device="cpu")
+    assert fixer.restore(" cok guzel ") == "çok güzel"
+    assert seen["ids"] == tok.render_chat([{"role": "user", "content": "Düzelt: cok guzel"}])
+    assert seen["temperature"] == 0 and seen["rep_penalty"] == 1.0 and tok.end_id in seen["stops"]
+    assert fixer.restore(" \n") == " \n"
+    assert fixer.restore("cok\n\ncok") == "çok güzel\n\nçok güzel"  # satirlar ayri duzeltilir
+
+
+def test_chunk_text_groups_sentences():
+    text = "Bir. İki iki. " + "uzun " * 60  # sonu noktalamasiz: kelime sinirindan bolunur
+    parts = chunk_text(text, max_chars=40)
+    assert parts[0] == "Bir. İki iki." and all(len(p) <= 40 for p in parts)
+    assert " ".join(parts).split() == text.split()
+
+
+def test_chat_fixer_runs_real_model(restorer):
+    assert isinstance(ChatFixer(restorer.model, tokenizer=restorer.tok, device="cpu").restore("cok guzel"), str)
+
+
+def test_evaluate_compares_methods(restorer, monkeypatch, capsys):
+    import tigoai.sft_data as sft_data
+
+    paras = ["Bugün hava çok güzel, akşam yürüyüşü.", "Sınavdan önce çok sıkıldım."]
+    golds = iter(paras * 2)
+    fixer = SimpleNamespace(restore=lambda s: next(golds))  # her paragrafta ozgun metni veren duzeltici
+    res = evaluate(restorer, fixer=fixer, paras=paras)
+    assert set(res) == {"girdi", "sozluk", "onarici", "sohbet"}
+    assert res["sohbet"] == 1.0 and res["girdi"] < res["sozluk"]
+    monkeypatch.setattr(sft_data, "load_lexset", lambda: frozenset({"hava"}))
+    res = evaluate(restorer, fixer=fixer, paras=paras, bozma="karisik")
+    assert res["sohbet"] == 1.0 and res["girdi"] < 1.0
+    assert "gevşek" in capsys.readouterr().out

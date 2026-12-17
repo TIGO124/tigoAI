@@ -10,12 +10,17 @@ Komutlar:
     python -m tigoai.restore sozluk                    # data/sozluk.tsv (egitim .bin dosyalarindan)
     python -m tigoai.restore duzelt "bugun hava cok guzel"
     python -m tigoai.restore olc --cihaz cpu --thread 2  # held-out paragraflarda dogruluk ve hiz
+    python -m tigoai.restore olc --sohbet orta-sohbet --bozma karisik  # sohbet modelinin "Düzelt:" goreviyle
+    python -m tigoai.restore duzelt --sohbet orta-sohbet "yanlız bugun cok guzel"  # metni sohbet modeli duzeltir
 
 Olcum (60 held-out paragraf): isin 1 ile isin 4 ayni dogrulukta, 4 kat hizli; 24 token baglam yetiyor.
+2026-12-17, bitmis orta ile: onarici %98.5 (karisik bozmada %90.0); orta-sohbet "Düzelt:" ikisinde de %77
+(donguye giriyor, metni yeniden yaziyor). Bu yuzden /duzelt onariciyi kullanir.
 """
 from __future__ import annotations
 
 import argparse
+import difflib
 import random
 import re
 import sys
@@ -28,7 +33,7 @@ import numpy as np
 import torch
 
 from . import paths
-from .model import GPT, KVCache, ModelConfig, load_model_file
+from .model import GPT, KVCache, ModelConfig, generate, load_model_file
 from .tokenizer import TigoTokenizer
 
 FOLD = str.maketrans("ıİşŞğĞçÇöÖüÜâÂîÎûÛ", "iIsSgGcCoOuUaAiIuU")
@@ -238,6 +243,60 @@ def _trailing(text: str) -> str:
     return text[len(text.rstrip()):] if text.strip() else text
 
 
+SENT_END = re.compile(r"(?<=[.!?…;:])\s+")
+
+
+def chunk_text(text: str, max_chars: int = 200) -> list[str]:
+    """Metni en fazla max_chars harflik cumle gruplarina boler; noktalama yoksa kelime sinirindan."""
+    pieces = []
+    for s in SENT_END.split(text.strip()):
+        while len(s) > max_chars:
+            cut = s.rfind(" ", 0, max_chars)
+            cut = cut if cut > 0 else max_chars
+            pieces.append(s[:cut])
+            s = s[cut:].strip()
+        if s:
+            pieces.append(s)
+    out: list[str] = []
+    for p in pieces:
+        if out and len(out[-1]) + 1 + len(p) <= max_chars:
+            out[-1] += " " + p
+        else:
+            out.append(p)
+    return out
+
+
+class ChatFixer:
+    """Sohbet modelinin "Düzelt:" gorevi (SFT'de ogrenildi, bkz. sft_data.duzelt_pairs); Restorer ile ayni
+    arayuz: restore(metin) -> metin. Acgozlu secim ve tekrar cezasi yok: cevap girdiyi buyuk olcude kopyalar,
+    tekrar cezasi kopyalanacak tokenleri cezalandirirdi. Her satir egitimdeki gibi kisa parcalara bolunur
+    (duzelt parcalari ortalama 167 harf): 700 harflik paragrafta model donguye girip metni yeniden yaziyordu."""
+
+    def __init__(self, model: GPT | str, tokenizer: TigoTokenizer | Path | None = None, device: str | None = None,
+                 template: str = "Düzelt: {}", max_chars: int = 200, model_dir: Path | None = None):
+        self.device = device or ("cuda" if torch.cuda.is_available() else "cpu")
+        dtype = torch.bfloat16 if self.device == "cuda" else torch.float32
+        self.tok = tokenizer if isinstance(tokenizer, TigoTokenizer) else TigoTokenizer(tokenizer or paths.TOKENIZER_PATH)
+        self.model = model if isinstance(model, GPT) else load_scorer(model, self.device, dtype, model_dir)
+        self.template, self.max_chars = template, max_chars
+        self.lock = threading.Lock()
+
+    def restore(self, text: str) -> str:
+        if not text.strip():
+            return text
+        return "\n".join(" ".join(self._fix(c) for c in chunk_text(line, self.max_chars)) if line.strip() else line
+                         for line in text.split("\n"))
+
+    def _fix(self, chunk: str) -> str:
+        tok = self.tok
+        ids = tok.render_chat([{"role": "user", "content": self.template.format(chunk)}])
+        budget = len(tok.encode(chunk)) * 3 // 2 + 16
+        with self.lock:
+            out = list(generate(self.model, ids, budget, stop_ids={tok.end_id, tok.bos_id, tok.user_id},
+                                temperature=0.0, rep_penalty=1.0))
+        return tok.decode(out).strip()
+
+
 # --------------------------------------------------------------------- olcum
 def held_out_paragraphs(tok: TigoTokenizer, n: int = 60, seed: int = 0) -> list[str]:
     """val.bin'den (egitimde hic gorulmedi) Turkce harfi bol paragraflar."""
@@ -252,32 +311,76 @@ def held_out_paragraphs(tok: TigoTokenizer, n: int = 60, seed: int = 0) -> list[
     return paras[:n]
 
 
-def evaluate(r: Restorer, n: int = 60) -> dict:
-    paras = held_out_paragraphs(r.tok, n)
-    hits = {"ascii": [0, 0], "sozluk": [0, 0], "onarici": [0, 0]}
-    total = n_tr = 0
-    errors: list[str] = []
-    t0 = time.time()
-    for para in paras:
-        folded = fold(para)
-        outs = {"ascii": folded, "sozluk": r.unigram(folded), "onarici": r.restore(folded)}
-        gold = para.split()
-        total += len(gold)
-        n_tr += sum(any(c in TR_CHARS for c in w) for w in gold)
-        for key, out in outs.items():
-            for a, b in zip(gold, out.split()):
-                hits[key][0] += a == b
-                hits[key][1] += a == b and any(c in TR_CHARS for c in a)
-                if key == "onarici" and a != b and len(errors) < 10:
-                    errors.append(f"{b} (doğrusu {a})")
-    sec = time.time() - t0
-    print(f"{len(paras)} paragraf, {total} kelime ({n_tr} Türkçe harfli) | {r.device} | "
-          f"paragraf başı {sec / max(1, len(paras)):.2f} sn (sözlük ölçümü dahil)")
-    for key, label in (("ascii", "ASCII bırak"), ("sozluk", "sözlük, en sık biçim"), ("onarici", "onarıcı")):
-        ok, ok_tr = hits[key]
-        print(f"  {label:22s} kelime %{100 * ok / max(1, total):5.1f} | Türkçe harfli %{100 * ok_tr / max(1, n_tr):5.1f}")
-    print("  hatalar: " + " | ".join(errors))
-    return {k: v[0] / max(1, total) for k, v in hits.items()}
+def aligned_hits(gold: list[str], out: list[str]) -> list[bool]:
+    """Her altin kelime icin: ciktida hizali karsiligi ayni mi. Bosluk duzeltmesi kelime sayisini
+    degistirse de sonraki kelimeler kaymaz (zip ile karsilastirma kayardi)."""
+    hit = [False] * len(gold)
+    for blk in difflib.SequenceMatcher(None, gold, out, autojunk=False).get_matching_blocks():
+        hit[blk.a : blk.a + blk.size] = [True] * blk.size
+    return hit
+
+
+def loose_words(text: str) -> list[str]:
+    """Buyuk/kucuk harf ve noktalama sayilmadan kelimeler; kesme isareti kalir (Ankara'da ile Ankarada ayri)."""
+    low = text.replace("I", "ı").replace("İ", "i").lower().replace("’", "'")
+    return [w for w in (re.sub(r"[^\w']", "", x) for x in low.split()) if w]
+
+
+def diff_samples(gold: list[str], out: list[str], k: int) -> list[str]:
+    res = []
+    for tag, i1, i2, j1, j2 in difflib.SequenceMatcher(None, gold, out, autojunk=False).get_opcodes():
+        if tag != "equal" and len(res) < k:
+            res.append(f"{' '.join(out[j1:j2])[:60] or '∅'} (doğrusu {' '.join(gold[i1:i2])[:60] or '∅'})")
+    return res
+
+
+METHODS = {"girdi": "bozuk girdi, dokunma", "sozluk": "sözlük, en sık biçim", "onarici": "onarıcı",
+           "sohbet": "sohbet modeli Düzelt:"}
+
+
+def evaluate(r: Restorer, n: int = 60, fixer: ChatFixer | None = None, bozma: str = "ascii",
+             paras: list[str] | None = None, seed: int = 0) -> dict:
+    """Held-out paragraflari boz, her yontemle onar, ozgun metinle kelime kelime karsilastir.
+    bozma: ascii (Turkce harfler katlanir) ya da karisik (duzelt egitimindeki kurallar: yazim hatasi, bosluk,
+    kucuk harf, noktalama, katlama; bkz. sft_data.corrupt). Donus: yontem -> kelime dogrulugu."""
+    paras = paras if paras is not None else held_out_paragraphs(r.tok, n)
+    if bozma == "karisik":
+        from .sft_data import corrupt, load_lexset
+
+        rng, lexset = random.Random(seed), load_lexset()
+        inputs = [corrupt(p, rng, lexset)[0] for p in paras]
+    else:
+        inputs = [fold(p) for p in paras]
+    fns = {"girdi": lambda s: s, "sozluk": r.unigram, "onarici": r.restore}
+    if fixer is not None:
+        fns["sohbet"] = fixer.restore
+    st = {k: {"ok": 0, "tr": 0, "gevsek": 0, "sn": 0.0, "hata": []} for k in fns}
+    total = n_tr = n_loose = 0
+    for para, bad in zip(paras, inputs):
+        gold, gold_loose = para.split(), loose_words(para)
+        has_tr = [any(c in TR_CHARS for c in w) for w in gold]
+        total, n_tr, n_loose = total + len(gold), n_tr + sum(has_tr), n_loose + len(gold_loose)
+        for key, fn in fns.items():
+            t0 = time.time()
+            out = fn(bad)
+            s = st[key]
+            s["sn"] += time.time() - t0
+            hit = aligned_hits(gold, out.split())
+            s["ok"] += sum(hit)
+            s["tr"] += sum(h and t for h, t in zip(hit, has_tr))
+            s["gevsek"] += sum(aligned_hits(gold_loose, loose_words(out)))
+            if key in ("onarici", "sohbet"):
+                s["hata"] += diff_samples(gold, out.split(), 8 - len(s["hata"]))
+    pct = lambda a, b: 100 * a / max(1, b)
+    print(f"{len(paras)} paragraf, {total} kelime ({n_tr} Türkçe harfli) | bozma: {bozma} | {r.device}"
+          f" | gevşek: büyük/küçük harf ve noktalama sayılmaz")
+    for key, s in st.items():
+        print(f"  {METHODS[key]:22s} kelime %{pct(s['ok'], total):5.1f} | Türkçe harfli %{pct(s['tr'], n_tr):5.1f}"
+              f" | gevşek %{pct(s['gevsek'], n_loose):5.1f} | paragraf başı {s['sn'] / max(1, len(paras)):.2f} sn")
+    for key in ("onarici", "sohbet"):
+        if key in st:
+            print(f"  {METHODS[key]} hataları: " + " | ".join(st[key]["hata"]))
+    return {k: s["ok"] / max(1, total) for k, s in st.items()}
 
 
 def main(argv: list[str] | None = None) -> None:
@@ -293,6 +396,10 @@ def main(argv: list[str] | None = None) -> None:
     ap.add_argument("--cihaz", choices=["cuda", "cpu"])
     ap.add_argument("--thread", type=int, help="CPU thread sayisi (VDS benzetimi)")
     ap.add_argument("--token", default="40M", help="sozluk: okunacak egitim tokeni, or. 40M")
+    ap.add_argument("--sohbet", help="sohbet modelinin 'Düzelt:' gorevi (models/ adi, or. orta-sohbet); "
+                                     "olc: onariciyla karsilastirir, duzelt: metni bu model duzeltir")
+    ap.add_argument("--bozma", choices=["ascii", "karisik"], default="ascii",
+                    help="olc: ascii (Turkce harfler katlanir) ya da karisik (duzelt egitimindeki bozma kurallari)")
     args = ap.parse_args(argv)
     if args.komut == "sozluk":
         t = time.time()
@@ -301,11 +408,15 @@ def main(argv: list[str] | None = None) -> None:
         return
     if args.thread:
         torch.set_num_threads(args.thread)
+    if args.komut == "duzelt" and args.sohbet:
+        print(ChatFixer(args.sohbet, device=args.cihaz).restore(" ".join(args.metin) or sys.stdin.read()))
+        return
     r = Restorer(args.model, device=args.cihaz, beam=args.isin, ctx=args.baglam)
     if args.komut == "duzelt":
         print(r.restore(" ".join(args.metin) if args.metin else sys.stdin.read()))
     else:
-        evaluate(r, args.adet)
+        fixer = ChatFixer(args.sohbet, tokenizer=r.tok, device=r.device) if args.sohbet else None
+        evaluate(r, args.adet, fixer, args.bozma)
 
 
 if __name__ == "__main__":
