@@ -25,7 +25,7 @@ from .restore import fold
 
 RAW = paths.SFT_DIR / "raw"
 ATLAS_MAX = 100_000
-IDENTITY_REPEAT = 20
+IDENTITY_REPEAT = 50  # her soru bicimi; v2'de 20 tekrarla (bicimsiz) isim ogrenilmedi: p("Ben Tigo.") = 0.005
 VAL_FRAC = 0.02
 
 SOURCES = {
@@ -169,6 +169,23 @@ def load_identity() -> list[list[dict]]:
         if msgs:
             convs.append(msgs)
     return convs
+
+
+def identity_forms(msgs: list[dict]) -> list[list[dict]]:
+    """Kimlik sorusunun mekanik bicimleri: buyuk harfle baslayan ve soru isaretli hali, kelimeler ayni.
+    Ornekler "sen kimsin" diye yazildi; kullanicilar cogu zaman "Sen kimsin?" yazar."""
+    def cap(s: str) -> str:
+        return {"i": "İ", "ı": "I"}.get(s[:1], s[:1].upper()) + s[1:]
+
+    def ask(s: str) -> str:
+        return s if s.endswith(("?", ".", "!")) else s + "?"
+
+    out: list[list[dict]] = []
+    for f in (lambda s: s, cap, ask, lambda s: ask(cap(s))):
+        form = [{**m, "content": f(m["content"])} if m["role"] == "user" else m for m in msgs]
+        if form not in out:
+            out.append(form)
+    return out
 
 
 # --------------------------------------------------------------------- duzelt gorevi
@@ -422,8 +439,9 @@ def build(seed: int = 1337) -> dict:
         by_source[name] = rows
         print(f"{name}: {len(rows):,} sohbet", flush=True)
     identity = load_identity()
-    by_source["kimlik"] = identity * IDENTITY_REPEAT
-    print(f"kimlik: {len(identity)} ornek x{IDENTITY_REPEAT}", flush=True)
+    forms = [form for msgs in identity for form in identity_forms(msgs)]
+    by_source["kimlik"] = forms * IDENTITY_REPEAT
+    print(f"kimlik: {len(identity)} ornek, {len(forms)} bicim x{IDENTITY_REPEAT}", flush=True)
 
     typo_rng, lexset, typos = random.Random(seed + 1), load_lexset(), Counter()
     train, val = [], []

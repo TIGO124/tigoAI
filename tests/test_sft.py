@@ -5,8 +5,8 @@ import pytest
 
 from tigoai.dataset import PretrainData
 from tigoai.sft import REPLAY_BLOCK, REPLAY_ROWS, SFTData, pack, tokenize_convs
-from tigoai.sft_data import (apply_misspell, apply_spacing, corrupt, duzelt_pairs, is_prose, looks_folded, normalize,
-                             reject_reason, sentences, sloppy, strip_punct, tr_lower)
+from tigoai.sft_data import (apply_misspell, apply_spacing, corrupt, duzelt_pairs, identity_forms, is_prose,
+                             looks_folded, normalize, reject_reason, sentences, sloppy, strip_punct, tr_lower)
 from tigoai.tokenizer import TigoTokenizer, train_tokenizer
 
 CORPUS = ["Merhaba, nasılsın? İyiyim, teşekkürler. Bugün hava güzel.", "Türkiye'nin başkenti Ankara'dır."] * 50
@@ -109,6 +109,14 @@ def test_sloppy_user_turns_keep_answers():
     assert out == conv("turkiyenin baskenti neresidir", "Ankara'dır.")
     assert msgs[0]["content"] == "Türkiye'nin başkenti neresidir?"  # ozgun sohbet degismez
     assert sloppy(conv("Şu kodu açıkla:\nx = 1", "Bir atama."), Fixed(0.0)) is None
+
+
+def test_identity_forms():
+    forms = identity_forms(conv("ilk sorum bu", "Tamam."))
+    assert [f[0]["content"] for f in forms] == ["ilk sorum bu", "İlk sorum bu", "ilk sorum bu?", "İlk sorum bu?"]
+    assert all(f[1]["content"] == "Tamam." for f in forms)  # cevap hic degismez
+    assert identity_forms(conv("ılık mı", "Evet."))[1][0]["content"] == "Ilık mı"
+    assert identity_forms(conv("Sen kimsin?", "Ben Tigo.")) == [conv("Sen kimsin?", "Ben Tigo.")]
 
 
 def test_duzelt_text_selection():
