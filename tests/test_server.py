@@ -140,6 +140,18 @@ def test_lists_models(client):
     assert names[0] == "deneme-sohbet" and "deneme-ham" in names  # sohbet modelleri once
 
 
+def test_default_model_is_biggest_chat_model(tmp_path):
+    for name, kind, params, tarih in [("buyuk-eski", "sft", 110e6, "2026-12-17T13:19"),
+                                      ("kucuk-yeni", "sft", 26.7e6, "2026-12-18T06:01"),
+                                      ("buyuk-yeni", "sft", 110e6, "2026-12-18T00:45"),
+                                      ("ham", "pretrain", 110e6, "2026-12-17T12:30")]:
+        meta = {"kind": kind, "params": params, "tokens": 0, "tarih": tarih}
+        (tmp_path / f"{name}.json").write_text(json.dumps({"meta": meta}), encoding="utf-8")
+        (tmp_path / f"{name}.pt").touch()
+    names = [m["ad"] for m in ChatEngine(model_dir=tmp_path, device="cpu").list_models()]
+    assert names == ["buyuk-yeni", "buyuk-eski", "kucuk-yeni", "ham"]  # sonra egitilen kucuk model one gecmez
+
+
 @pytest.mark.parametrize("model", ["deneme-sohbet", "deneme-ham"])
 def test_chat_streams(client, model):
     body = {"model": model, "messages": [{"role": "user", "content": "Merhaba"}], "max_token": 20, "sicaklik": 0.8}

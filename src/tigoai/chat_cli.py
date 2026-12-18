@@ -307,7 +307,7 @@ def main(argv: list[str] | None = None, engine: ChatEngine | None = None,
          read: Callable[[str], str] | None = None, restorer=None) -> None:
     """restorer: restore(metin) -> metin olan nesne; bos ise ilk /duzelt'te yuklenir."""
     ap = argparse.ArgumentParser(description="TigoAI terminal sohbeti")
-    ap.add_argument("--model", help="models/ icindeki ad (bos: en yeni sohbet modeli)")
+    ap.add_argument("--model", help="models/ icindeki ad (bos: en buyuk sohbet modeli, ayni boyda en yeni)")
     ap.add_argument("--sicaklik", type=float, default=0.7)
     ap.add_argument("--max-token", type=int, default=300)
     args = ap.parse_args(argv)

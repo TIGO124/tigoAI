@@ -31,7 +31,8 @@ class ChatEngine:
         return self._tok
 
     def list_models(self) -> list[dict]:
-        """models/*.json: sohbet modelleri once, sonra ham (on egitim) modeller; her grupta en yeni once."""
+        """models/*.json: sohbet modelleri once, sonra ham (on egitim) modeller; her grupta en buyuk once,
+        ayni boyda en yeni once. Ilk model varsayilandir: sonradan egitilen kucuk model one gecmesin."""
         out = []
         for p in sorted(self.model_dir.glob("*.json")):
             if not p.with_suffix(".pt").exists():
@@ -46,7 +47,7 @@ class ChatEngine:
                 "tarih": meta.get("tarih", ""),
             })
         out.sort(key=lambda m: m["tarih"], reverse=True)
-        return sorted(out, key=lambda m: not m["sohbet"])  # sirali kalir (kararli siralama)
+        return sorted(out, key=lambda m: (not m["sohbet"], -m["parametre_M"]))  # ayni boyda tarih sirasi kalir
 
     def load(self, name: str) -> GPT:
         if name != self.model_name:
