@@ -72,9 +72,13 @@ def pack(items: list, seq_len: int, order) -> list[list[int]]:
 
 class SFTData:
     def __init__(self, items, seq_len, micro_batch, grad_accum, epochs, pad_id,
-                 replay: PretrainData | None = None, seed: int = 1337, device: str = "cpu"):
+                 replay: PretrainData | None = None, seed: int = 1337, device: str = "cpu",
+                 replay_rows: int = REPLAY_ROWS):
+        if not 0 <= replay_rows < REPLAY_BLOCK:
+            raise ValueError(f"replay_rows 0..{REPLAY_BLOCK - 1} olmali: {replay_rows}")
         self.items, self.seq_len, self.pad_id = items, seq_len, pad_id
         self.micro_batch, self.grad_accum, self.replay, self.device = micro_batch, grad_accum, replay, device
+        self.replay_rows = replay_rows
         self.rows = []
         for epoch in range(epochs):
             self.rows += pack(items, seq_len, np.random.default_rng([seed, epoch]).permutation(len(items)))
@@ -82,16 +86,16 @@ class SFTData:
         if replay is None:
             self.total_rows = n
         else:
-            per = REPLAY_BLOCK - REPLAY_ROWS
-            self.total_rows = (n // per) * REPLAY_BLOCK + ((REPLAY_ROWS + n % per) if n % per else 0)
+            per = REPLAY_BLOCK - replay_rows
+            self.total_rows = (n // per) * REPLAY_BLOCK + ((replay_rows + n % per) if n % per else 0)
 
     def row(self, g: int) -> tuple[np.ndarray, np.ndarray]:
         if self.replay is not None:
             block, k = divmod(g, REPLAY_BLOCK)
-            if k < REPLAY_ROWS:
-                w = self.replay.window(block * REPLAY_ROWS + k)
+            if k < self.replay_rows:
+                w = self.replay.window(block * self.replay_rows + k)
                 return w[:-1], w[1:].copy()
-            g = block * (REPLAY_BLOCK - REPLAY_ROWS) + (k - REPLAY_ROWS)
+            g = block * (REPLAY_BLOCK - self.replay_rows) + (k - self.replay_rows)
         ids = np.full(self.seq_len + 1, self.pad_id, dtype=np.int64)
         mask = np.zeros(self.seq_len + 1, dtype=np.int64)
         pos = 0
@@ -143,7 +147,8 @@ def make_chat_sampler(tok: TigoTokenizer, prompts=CHAT_SAMPLES, max_new_tokens: 
 
 
 def build_sft_trainer(base: str, run: str, epochs: int = 2, optim: str | None = None, lr_scale: float = 0.1,
-                      rows_per_step: int = 64, echo: bool = True, max_convs: int | None = None) -> Trainer:
+                      rows_per_step: int = 64, echo: bool = True, max_convs: int | None = None,
+                      replay_rows: int = REPLAY_ROWS, data_dir: Path | None = None) -> Trainer:
     base_obj = torch.load(base, map_location="cpu", weights_only=True)
     mcfg = ModelConfig(**base_obj["model_config"])
     meta = base_obj.get("meta", {})
@@ -155,15 +160,16 @@ def build_sft_trainer(base: str, run: str, epochs: int = 2, optim: str | None = 
     micro = min(pm["train"]["micro_batch"], rows_per_step)
     accum = max(1, rows_per_step // micro)
     device = "cuda" if torch.cuda.is_available() else "cpu"
-    train_items, dropped = tokenize_convs(tok, read_convs(paths.SFT_DIR / "train.jsonl")[:max_convs],
-                                          mcfg.seq_len + 1)
-    val_items, _ = tokenize_convs(tok, read_convs(paths.SFT_DIR / "val.jsonl"), mcfg.seq_len + 1)
+    data_dir = data_dir or paths.SFT_DIR
+    train_items, dropped = tokenize_convs(tok, read_convs(data_dir / "train.jsonl")[:max_convs], mcfg.seq_len + 1)
+    val_items, _ = tokenize_convs(tok, read_convs(data_dir / "val.jsonl"), mcfg.seq_len + 1)
     replay = PretrainData(pretrain_sources(), mcfg.seq_len, micro, accum, seed=7, device=device)
-    data = SFTData(train_items, mcfg.seq_len, micro, accum, epochs, tok.end_id, replay, device=device)
+    data = SFTData(train_items, mcfg.seq_len, micro, accum, epochs, tok.end_id, replay, device=device,
+                   replay_rows=replay_rows)
     val = SFTData(val_items, mcfg.seq_len, micro, 1, 1, tok.end_id, None, device=device)
     if echo:
         print(f"SFT: {len(train_items):,} sohbet ({dropped:,} sigmadi) -> {len(data.rows):,} satir x{epochs} epoch "
-              f"+ %15 tekrar = {data.total_rows:,} satir", flush=True)
+              f"+ %{100 * replay_rows // REPLAY_BLOCK} tekrar = {data.total_rows:,} satir", flush=True)
     rc = RunConfig(run=run, kind="sft", preset=preset, optim=optim,
                    target_tokens=data.total_rows * mcfg.seq_len, micro_batch=micro,
                    tokens_per_step=micro * accum * mcfg.seq_len, seq_len=mcfg.seq_len,
@@ -182,10 +188,21 @@ def main(argv: list[str] | None = None) -> str:
     ap.add_argument("--bitis")
     ap.add_argument("--yeni", action="store_true")
     ap.add_argument("--en-fazla", type=int, help="sadece ilk N sohbeti kullan (hizli deneme icin)")
+    ap.add_argument("--tekrar", type=float, default=REPLAY_ROWS / REPLAY_BLOCK,
+                    help=f"on egitim tekrari orani, 0-0.9 arasi ve 1/{REPLAY_BLOCK} katlari (varsayilan 0.15)")
+    ap.add_argument("--veri", type=Path, help="train.jsonl ve val.jsonl iceren klasor (varsayilan data/sft)")
     args = ap.parse_args(argv)
+    if args.veri is not None and not all((args.veri / f).is_file() for f in ("train.jsonl", "val.jsonl")):
+        ap.error(f"--veri klasorunde train.jsonl ve val.jsonl olmali: {args.veri}")
+    replay_rows = round(args.tekrar * REPLAY_BLOCK)
+    if not 0 <= replay_rows < REPLAY_BLOCK or abs(replay_rows - args.tekrar * REPLAY_BLOCK) > 1e-6:
+        ap.error(f"--tekrar 0 ile 0.9 arasinda ve 1/{REPLAY_BLOCK} katlari olmali: {args.tekrar}")
+    if not 0 < args.lr_scale <= 1:
+        ap.error(f"--lr-scale 0 ile 1 arasinda olmali: {args.lr_scale}")
     if args.yeni:
         shutil.rmtree(paths.CKPT_DIR / args.run, ignore_errors=True)
-    trainer = build_sft_trainer(args.base, args.run, args.epochs, lr_scale=args.lr_scale, max_convs=args.en_fazla)
+    trainer = build_sft_trainer(args.base, args.run, args.epochs, lr_scale=args.lr_scale, max_convs=args.en_fazla,
+                                replay_rows=replay_rows, data_dir=args.veri)
     return trainer.run(parse_deadline(args.bitis))
 
 

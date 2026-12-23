@@ -50,14 +50,23 @@ def test_pack_respects_length():
     assert sorted(i for r in rows for i in r) == list(range(5))
 
 
-def test_replay_fraction(tok, tmp_path):
+@pytest.mark.parametrize("rows", [REPLAY_ROWS, 8, 0])
+def test_replay_fraction(tok, tmp_path, rows):
     arr = np.arange(0, 33 * 50, dtype=np.uint16)
     arr.tofile(tmp_path / "p.bin")
     replay = PretrainData([(tmp_path / "p.bin", 1)], 32, 1, 1)
     items, _ = tokenize_convs(tok, [conv("Merhaba", "İyiyim")] * 40, 33)
-    data = SFTData(items, 32, 1, 1, 1, tok.end_id, replay)
+    data = SFTData(items, 32, 1, 1, 1, tok.end_id, replay, replay_rows=rows)
     kinds = ["tekrar" if (data.row(g)[1] != -1).all() else "sohbet" for g in range(REPLAY_BLOCK)]
-    assert kinds.count("tekrar") == REPLAY_ROWS
+    assert kinds.count("tekrar") == rows
+    n = len(data.rows)  # her sohbet satiri bir kez kullanilir, tekrar satirlari araya eklenir
+    assert data.total_rows - n == (n // (REPLAY_BLOCK - rows)) * rows + (rows if n % (REPLAY_BLOCK - rows) else 0)
+
+
+def test_replay_rows_out_of_range(tok):
+    items, _ = tokenize_convs(tok, [conv("Merhaba", "İyiyim")], 33)
+    with pytest.raises(ValueError):
+        SFTData(items, 32, 1, 1, 1, tok.end_id, None, replay_rows=REPLAY_BLOCK)
 
 
 def test_sft_filters():
@@ -138,3 +147,11 @@ def test_duzelt_pairs(tok, tmp_path):
     for c in convs:
         assert c[1]["content"] in (a, b, f"{a} {b}")
         assert "zelt" in c[0]["content"].lower() and reject_reason(c) is None
+
+
+def test_data_dir_must_hold_both_files(tmp_path):
+    from tigoai.sft import main
+
+    (tmp_path / "train.jsonl").write_text("", encoding="utf-8")
+    with pytest.raises(SystemExit):  # val.jsonl yok: model yuklenmeden durur
+        main(["--base", "yok.pt", "--run", "x", "--veri", str(tmp_path)])
