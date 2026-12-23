@@ -65,6 +65,22 @@ def test_fix_endpoint(engine):
     assert c.post("/api/duzelt", json={"metin": "a" * 3001}).status_code == 422
 
 
+def test_fix_loads_chain_once(engine, monkeypatch):
+    from tigoai import chat_cli, server
+
+    seen = []
+    fake = lambda *a, **kw: (seen.append((a, kw)), FakeFixer())[1]
+    monkeypatch.setattr(server, "build_fixer", fake)
+    c = TestClient(create_app(engine, restorer_model="mini2", uzman="yok"))
+    assert c.post("/api/duzelt", json={"metin": "cok iyi"}).json()["sonuc"] == "çok iyi"
+    assert c.post("/api/duzelt", json={"metin": "cok"}).status_code == 200
+    assert len(seen) == 1 and seen[0][0] == ("mini2", "yok")
+    monkeypatch.setattr(chat_cli, "build_fixer", fake)
+    inputs = iter(["/duzelt cok iyi", "/duzelt cok", "/cik"])
+    chat_cli.main(["--uzman", "yok"], engine=engine, read=lambda prompt: next(inputs))
+    assert len(seen) == 2 and seen[1][1]["uzman"] == "yok"
+
+
 def test_fix_without_lexicon(engine, monkeypatch, tmp_path):
     from tigoai import paths
 

@@ -21,7 +21,7 @@ import pyarrow.parquet as pq
 from huggingface_hub import hf_hub_download
 
 from . import paths
-from .restore import fold
+from .restore import fold, load_lexset, tr_lower
 
 RAW = paths.SFT_DIR / "raw"
 ATLAS_MAX = 100_000
@@ -194,7 +194,6 @@ def identity_forms(msgs: list[dict]) -> list[list[dict]]:
 DUZELT_COUNT = 12_000
 DUZELT_SEED = 7
 DUZELT_SAME = 0.05  # dogru metin aynen geri gelir: model gereksiz duzeltme yapmamayi da ogrenir
-LEX_MIN = 100  # "okulda -> okul da" ayirmasinda kok sozlukte en az bu kadar gecmeli
 WINDOW = 8192  # wiki.bin'den bir seferde okunan token
 TEMPLATES = ("Düzelt: {}",) * 8 + ("Düzelt:\n{}",) * 2 + (
     "Bu metni düzelt: {}", "Şunu düzelt: {}", "Yazım hatalarını düzelt: {}", "Türkçe karakterleri ve yazımı düzelt:\n{}")
@@ -238,10 +237,6 @@ SPAN_BAD = re.compile(r"[.!?] [a-zçğıöşü]|[a-zçğıöşü][A-ZÇĞİÖŞ�
 
 def tr_upper(ch: str) -> str:
     return {"i": "İ", "ı": "I"}.get(ch, ch.upper())
-
-
-def tr_lower(text: str) -> str:
-    return text.replace("I", "ı").replace("İ", "i").lower()
 
 
 def _rule(right: str, wrong: str, whole: bool) -> tuple[re.Pattern, str]:
@@ -343,20 +338,6 @@ def sample_span(arr: np.ndarray, tok, rng: random.Random) -> str | None:
     i = rng.randrange(len(sents) - k + 1)
     span = " ".join(sents[i : i + k])
     return span if is_span(span) else None
-
-
-def load_lexset(min_count: int = LEX_MIN) -> frozenset[str]:
-    """Sozlukte (en sik once sirali) en az min_count gecen bicimler, kucuk harfle."""
-    if not paths.LEXICON_PATH.exists():
-        return frozenset()
-    words = set()
-    with open(paths.LEXICON_PATH, encoding="utf-8") as f:
-        for line in f:
-            word, _, count = line.rstrip("\n").partition("\t")
-            if int(count) < min_count:
-                break
-            words.add(tr_lower(word))
-    return frozenset(words)
 
 
 def duzelt_pairs(n: int = DUZELT_COUNT, seed: int = DUZELT_SEED, bin_path: Path | None = None,

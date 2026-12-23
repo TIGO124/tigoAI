@@ -15,7 +15,8 @@ Komutlar:
 
 Olcum (60 held-out paragraf): isin 1 ile isin 4 ayni dogrulukta, 4 kat hizli; 24 token baglam yetiyor.
 2026-12-17, bitmis orta ile: onarici %98.5 (karisik bozmada %90.0); orta-sohbet "Düzelt:" ikisinde de %77
-(donguye giriyor, metni yeniden yaziyor). Bu yuzden /duzelt onariciyi kullanir.
+(donguye giriyor, metni yeniden yaziyor). Bu yuzden /duzelt onariciyi kullanir; models/duzeltici/ altinda uzman
+model varsa onarici ciktisini o da duzeltir (bkz. uzman.py).
 """
 from __future__ import annotations
 
@@ -115,6 +116,27 @@ def load_lexicon(path: Path | None = None) -> dict[str, list[str]]:
             if len(forms) < MAX_FORMS:
                 forms.append(word)
     return lex
+
+
+LEX_MIN = 100  # bozmada "okulda -> okul da" ayirmasi, uzman birlestirmesinde "gecerli kelime" esigi
+
+
+def tr_lower(text: str) -> str:
+    return text.replace("I", "ı").replace("İ", "i").lower()
+
+
+def load_lexset(min_count: int = LEX_MIN) -> frozenset[str]:
+    """Sozlukte (en sik once sirali) en az min_count gecen bicimler, kucuk harfle."""
+    if not paths.LEXICON_PATH.exists():
+        return frozenset()
+    words = set()
+    with open(paths.LEXICON_PATH, encoding="utf-8") as f:
+        for line in f:
+            word, _, count = line.rstrip("\n").partition("\t")
+            if int(count) < min_count:
+                break
+            words.add(tr_lower(word))
+    return frozenset(words)
 
 
 # --------------------------------------------------------------------- puanlama

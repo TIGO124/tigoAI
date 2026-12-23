@@ -14,7 +14,7 @@ import sys
 from typing import Callable
 
 from .engine import ChatEngine
-from .restore import Restorer
+from .uzman import build_fixer
 
 # (komut, aciklama, tur): 'calistir' hemen calisir, 'deger' satira yazilip deger bekler, 'model' model listesini acar
 COMMANDS = [
@@ -310,6 +310,7 @@ def main(argv: list[str] | None = None, engine: ChatEngine | None = None,
     ap.add_argument("--model", help="models/ icindeki ad (bos: en buyuk sohbet modeli, ayni boyda en yeni)")
     ap.add_argument("--sicaklik", type=float, default=0.7)
     ap.add_argument("--max-token", type=int, default=300)
+    ap.add_argument("--uzman", help="/duzelt icin uzman duzeltici (bos: varsayilan uzman varsa o; 'yok': yalniz onarici)")
     args = ap.parse_args(argv)
     st = Style(color_ok(sys.stdout))
     eng = engine or ChatEngine()
@@ -380,7 +381,8 @@ def main(argv: list[str] | None = None, engine: ChatEngine | None = None,
             if fixer is None:
                 note("Düzeltici yükleniyor, ilk sefer birkaç saniye sürer.")
                 try:
-                    fixer = Restorer(tokenizer=eng.tokenizer_path, model_dir=eng.model_dir, device=eng.device)
+                    fixer = build_fixer(uzman=args.uzman, tokenizer=eng.tokenizer_path, model_dir=eng.model_dir,
+                                        device=eng.device)
                 except FileNotFoundError as e:
                     note(str(e))
                     continue

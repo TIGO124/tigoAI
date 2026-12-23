@@ -20,7 +20,7 @@ from pydantic import BaseModel, Field
 
 from . import paths
 from .engine import ChatEngine
-from .restore import Restorer
+from .uzman import build_fixer
 
 WEB = Path(__file__).parent / "web"
 
@@ -43,9 +43,10 @@ class FixIn(BaseModel):
     metin: str = Field(min_length=1, max_length=3000)
 
 
-def create_app(engine: ChatEngine | None = None, restorer=None, restorer_model: str | None = None) -> FastAPI:
+def create_app(engine: ChatEngine | None = None, restorer=None, restorer_model: str | None = None,
+               uzman: str | None = None) -> FastAPI:
     """restorer: restore(metin) -> metin olan nesne; bos ise ilk /api/duzelt isteginde yuklenir.
-    restorer_model: duzelticinin models/ adi (bos: en buyuk ham model)."""
+    restorer_model: onaricinin models/ adi (bos: en buyuk ham model). uzman: bkz. uzman.build_fixer."""
     app = FastAPI(title="TigoAI")
     app.state.engine = engine or ChatEngine()
     app.state.restorer = restorer
@@ -55,8 +56,8 @@ def create_app(engine: ChatEngine | None = None, restorer=None, restorer_model: 
         with load_lock:  # ayni anda gelen iki istek modeli iki kez yuklemesin
             if app.state.restorer is None:
                 eng: ChatEngine = app.state.engine
-                app.state.restorer = Restorer(restorer_model, tokenizer=eng.tokenizer_path,
-                                              model_dir=eng.model_dir, device=eng.device)
+                app.state.restorer = build_fixer(restorer_model, uzman, tokenizer=eng.tokenizer_path,
+                                                 model_dir=eng.model_dir, device=eng.device)
             return app.state.restorer
 
     @app.get("/")
@@ -135,14 +136,17 @@ def main(argv: list[str] | None = None) -> None:
     ap = argparse.ArgumentParser(description="TigoAI sohbet sunucusu")
     ap.add_argument("--port", type=int, default=7510)
     ap.add_argument("--ac", action="store_true", help="tarayiciyi ac")
-    ap.add_argument("--duzeltici", help="duzeltici model adi (bos: en buyuk ham model; 4 GB VDS'de 'mini' az RAM ister)")
+    ap.add_argument("--duzeltici", help="onarici model adi (bos: en buyuk ham model; 4 GB VDS'de 'mini2' az RAM ister)")
+    ap.add_argument("--uzman", help="uzman duzeltici: models/ altindaki ad ya da .pt yolu (bos: "
+                                    "models/duzeltici/duzeltici-mini2-lr03.pt varsa o; 'yok': yalniz onarici)")
     args = ap.parse_args(argv)
     port = free_port(args.port)
     url = f"http://127.0.0.1:{port}"
     print(f"TigoAI sohbet: {url}  (kapatmak icin bu pencerede Ctrl+C)", flush=True)
     if args.ac:
         threading.Timer(1.5, webbrowser.open, args=(url,)).start()
-    uvicorn.run(create_app(restorer_model=args.duzeltici), host="127.0.0.1", port=port, log_level="warning")
+    uvicorn.run(create_app(restorer_model=args.duzeltici, uzman=args.uzman), host="127.0.0.1", port=port,
+                log_level="warning")
 
 
 if __name__ == "__main__":
